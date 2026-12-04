@@ -6,6 +6,8 @@ export type OfficeState = "idle" | "writing" | "researching" | "executing" | "sy
 export type SessionStatus = "busy" | "idle" | "retry" | "offline"
 export type ToolStatus = "pending" | "running" | "completed" | "error"
 export type AgentMode = "primary" | "subagent" | "all"
+/** Which coding agent runs a session: Kilo Code (plugin) or GitHub Copilot (agent hooks). */
+export type AgentHost = "kilo" | "copilot"
 
 export interface RosterAgent {
   name: string
@@ -18,11 +20,14 @@ export interface RosterAgent {
   /** Cross-repo specialist declared in ~/.star-ui-kilo/team.json. */
   teammate?: boolean
   repo?: string
+  host?: AgentHost
 }
 
 interface Base {
   ts?: number
   dir?: string
+  /** Set by the Copilot hook; Kilo events leave it out. */
+  host?: AgentHost
 }
 
 export type BridgeEvent = Base &
@@ -146,6 +151,8 @@ export interface CharacterView {
   builtIn?: boolean
   teammate?: boolean
   repo?: string
+  /** Who runs this character's sessions. Missing = Kilo Code. */
+  host?: AgentHost
   state: OfficeState
   detail: AgentDetail
   waiting?: { kind: "permission" | "question"; label?: string }
@@ -193,6 +200,12 @@ export interface ConnectionInfo {
   canPrompt: boolean
   lastEventAt?: number
   demo: boolean
+  /** Star UI hooks are installed in the Copilot hooks folder. */
+  copilotConnected?: boolean
+  /** The GitHub Copilot Chat extension is installed in this VS Code. */
+  copilotDetected?: boolean
+  /** A Copilot hook reached this window recently. */
+  copilotLive?: boolean
 }
 
 export interface OfficeSnapshot {
@@ -237,6 +250,9 @@ export type WebviewCommand =
   | "openKilo"
   | "openSettings"
   | "createTeam"
+  | "connectCopilot"
+  | "disconnectCopilot"
+  | "openCopilot"
 
 export type FromWebview =
   | { type: "ready" }

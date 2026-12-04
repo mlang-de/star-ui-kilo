@@ -508,7 +508,7 @@
     const teamView = chars.map((c) => [c.name, c.state, c.waiting, c.busy, c.activeSessions, c.detail, c.description, c.color, c.mode, c.teammate, c === snapshot.main])
     const c = snapshot.connection
     const anyBusy = chars.some((ch) => ch.busy)
-    const linkView = [c.demo, c.live, c.pluginInstalled, c.kiloDetected, c.kiloLegacyVersion, c.lastEventAt && timeOf(c.lastEventAt), anyBusy]
+    const linkView = [c.demo, c.live, c.pluginInstalled, c.kiloDetected, c.kiloLegacyVersion, c.copilotConnected, c.copilotDetected, c.copilotLive, c.lastEventAt && timeOf(c.lastEventAt), anyBusy]
     const meetings = snapshot.meetings || []
     const past = snapshot.pastMeetings || []
     if (changed("log", entries)) renderLog(entries)
@@ -528,7 +528,7 @@
       item.append(el("time", "", timeOf(e.ts)))
       item.append(
         document.createTextNode(
-          t("log." + e.kind, { agent: e.agent || "kilo", title: e.title || "", tool: e.tool || "", hint: e.hint || "", message: e.message || "", label: e.tool || e.hint || "" }),
+          t("log." + e.kind, { agent: e.agent || "agent", title: e.title || "", tool: e.tool || "", hint: e.hint || "", message: e.message || "", label: e.tool || e.hint || "" }),
         ),
       )
       log.append(item)
@@ -613,18 +613,27 @@
   function renderLink(c) {
     const dot = document.getElementById("link-dot")
     const text = document.getElementById("link-text")
-    dot.className = c.demo ? "demo" : c.live ? "live" : c.pluginInstalled ? "waiting" : ""
-    text.textContent = c.demo
-      ? t("linkDemo")
-      : c.kiloLegacyVersion
-        ? t("linkLegacy", { version: c.kiloLegacyVersion })
-        : c.live
+    const kiloLive = c.live && !(c.copilotLive && !c.pluginInstalled)
+    dot.className = c.demo ? "demo" : c.live ? "live" : c.pluginInstalled || c.copilotConnected ? "waiting" : ""
+    const kiloText = c.kiloLegacyVersion
+      ? t("linkLegacy", { version: c.kiloLegacyVersion })
+      : kiloLive
         ? t("linkLive")
         : c.pluginInstalled
           ? t("linkWaiting")
           : c.kiloDetected
             ? t("linkMissing")
-            : t("linkNoKilo")
+            : c.copilotConnected || c.copilotDetected
+              ? ""
+              : t("linkNoKilo")
+    const copilotText = c.copilotLive
+      ? t("linkCopilotLive")
+      : c.copilotConnected
+        ? t("linkCopilotWaiting")
+        : c.copilotDetected
+          ? t("linkCopilotMissing")
+          : ""
+    text.textContent = c.demo ? t("linkDemo") : [kiloText, copilotText].filter(Boolean).join(" · ")
     document.getElementById("link-meta").textContent = c.lastEventAt ? `${t("lastEvent")}: ${timeOf(c.lastEventAt)}` : ""
 
     const buttons = document.getElementById("control-buttons")
@@ -635,8 +644,10 @@
       b.addEventListener("click", () => vscode.postMessage({ type: "command", command }))
       buttons.append(b)
     }
+    if (c.copilotConnected) add("btnDisconnectCopilot", "disconnectCopilot", "danger")
+    else if (c.copilotDetected) add("btnConnectCopilot", "connectCopilot", "primary")
     if (c.pluginInstalled) add("btnDisconnect", "disconnect", "danger")
-    else add("btnConnect", "connect", "primary")
+    else if (c.kiloDetected || !c.copilotDetected) add("btnConnect", "connect", "primary")
     // The demo is only offered while Kilo Code is not connected (and stays stoppable while it runs).
     if (c.demo || !c.live) add(c.demo ? "btnDemoOff" : "btnDemoOn", "toggleDemo")
     if (snapshot && [snapshot.main, ...snapshot.guests].some((ch) => ch && ch.busy)) {
@@ -646,12 +657,16 @@
       buttons.prepend(stop)
     }
     add("btnTeam", "createTeam", "primary")
-    add("btnOpenKilo", "openKilo")
+    if (c.copilotDetected || c.copilotConnected) add("btnOpenCopilot", "openCopilot")
+    if (c.kiloDetected || c.pluginInstalled || !c.copilotDetected) add("btnOpenKilo", "openKilo")
 
+    // The banner offers Copilot when Copilot is there and Kilo is not.
+    const preferCopilot = c.copilotDetected && !c.kiloDetected
     const banner = document.getElementById("connect-banner")
-    banner.classList.toggle("show", !c.pluginInstalled && !c.demo)
-    document.getElementById("connect-banner-text").textContent = t("connectBanner")
-    document.getElementById("connect-banner-btn").textContent = t("btnConnect")
+    banner.classList.toggle("show", !c.pluginInstalled && !c.copilotConnected && !c.demo)
+    banner.dataset.command = preferCopilot ? "connectCopilot" : "connect"
+    document.getElementById("connect-banner-text").textContent = t(preferCopilot ? "connectBannerCopilot" : "connectBanner")
+    document.getElementById("connect-banner-btn").textContent = t(preferCopilot ? "btnConnectCopilot" : "btnConnect")
   }
 
   // ---------- chat panel: one agent's conversation, or a whole meeting ----------
@@ -821,7 +836,7 @@
     messages.forEach((m, mi) => {
       const box = el("div", `msg ${m.role}${m.to ? " brief" : ""}`)
       const who = el("div", "msg-who")
-      const name = m.role === "user" && !m.to ? t("chat.you") : m.speaker || m.agent || "kilo"
+      const name = m.role === "user" && !m.to ? t("chat.you") : m.speaker || m.agent || "agent"
       const dot = el("span", "msg-dot")
       dot.style.background = m.role === "user" && !m.to ? "#e5e7eb" : colorOf(name)
       who.append(dot, el("span", "msg-name", m.to ? t("chat.briefTo", { from: name, to: m.to }) : name))
@@ -1098,7 +1113,11 @@
       // Unsaved profile changes are not thrown away by Escape.
       if (e.key === "Escape" && !(chat.view === "profile" && profile.dirty)) closeChat()
     })
-    document.getElementById("connect-banner-btn").addEventListener("click", () => vscode.postMessage({ type: "command", command: "connect" }))
+    document
+      .getElementById("connect-banner-btn")
+      .addEventListener("click", () =>
+        vscode.postMessage({ type: "command", command: document.getElementById("connect-banner").dataset.command || "connect" }),
+      )
   }
 
   // ---------- boot ----------

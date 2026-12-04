@@ -1,15 +1,26 @@
 import * as fs from "node:fs"
 import * as path from "node:path"
 import * as vscode from "vscode"
-import { Bridge } from "./bridge"
+import { Bridge, type HookPayload } from "./bridge"
+import { copilotBriefing } from "./briefing"
+import {
+  COPILOT_AGENT,
+  COPILOT_EXTENSION_ID,
+  CopilotActivity,
+  CopilotHookInstaller,
+  agentDirs,
+  copilotHome,
+  readCopilotAgents,
+} from "./copilot"
 import { DemoDriver } from "./demo"
 import { KILO_EXTENSION_ID, PluginInstaller, isLegacyKilo, kiloConfigDir, starHome } from "./kilo"
 import { OfficeModel } from "./office"
-import { forgetNote, profilesFile, readProfile, saveProfile } from "./profiles"
+import { addNote, forgetNote, profilesFile, readProfile, saveProfile } from "./profiles"
 import type {
   BridgeEvent,
   BridgeSource,
   ConnectionInfo,
+  RosterAgent,
   FromWebview,
   OfficeSnapshot,
   PluginResult,
@@ -19,7 +30,7 @@ import type {
   WebviewCommand,
   WebviewSettings,
 } from "./protocol"
-import { ROLE_TEMPLATES, TEAMMATE_NAME, TEAM_PRESETS, upsertTeammate, writeRoles } from "./team"
+import { type AgentFormat, ROLE_TEMPLATES, TEAMMATE_NAME, TEAM_PRESETS, upsertTeammate, writeRoles } from "./team"
 import { renderOfficeHtml } from "./webview"
 
 const VIEW_ID = "starUiKilo.office"
@@ -45,6 +56,10 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
   private readonly model: OfficeModel
   private readonly bridge: Bridge
   private readonly installer: PluginInstaller
+  private readonly copilotHooks: CopilotHookInstaller
+  private readonly copilotActivity = new CopilotActivity()
+  private copilotRoster: RosterAgent[] = []
+  private copilotLastEventAt?: number
   private readonly demo: DemoDriver
   private readonly webviews = new Set<vscode.Webview>()
   private readonly statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90)
@@ -59,7 +74,14 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
   constructor(private readonly context: vscode.ExtensionContext) {
     this.model = new OfficeModel({ accept: (source, dir) => this.accept(source, dir) })
     this.applyModelOptions()
-    this.bridge = new Bridge(starHome(), (payload) => this.onPayload(payload.events, payload.source), context.extension.packageJSON.version)
+    this.bridge = new Bridge(
+      starHome(),
+      (payload) => this.onPayload(payload.events, payload.source),
+      context.extension.packageJSON.version,
+      (payload) => this.onCopilotHook(payload),
+    )
+    // The hook runs with this extension host's runtime: VS Code's Electron in node mode, or node remotely.
+    this.copilotHooks = new CopilotHookInstaller(process.execPath, path.join(context.extensionPath, "dist", "copilot-hook.js"))
     this.installer = new PluginInstaller(
       path.join(context.extensionPath, "plugin", "star-ui-kilo.js"),
       () => kiloConfigDir(this.cfg().get<string>("kiloConfigDir")),
@@ -78,6 +100,9 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     reg("starUiKilo.addTeammate", () => this.addTeammate())
     reg("starUiKilo.editTeamFile", () => this.editTeamFile())
     reg("starUiKilo.openKilo", () => this.openKilo())
+    reg("starUiKilo.connectCopilot", () => this.connectCopilot())
+    reg("starUiKilo.disconnectCopilot", () => this.disconnectCopilot())
+    reg("starUiKilo.openCopilot", () => this.openCopilotChat())
     reg("starUiKilo.showLog", () => this.output.show())
     // Not contributed to the palette: used by the integration tests and for bug reports.
     reg("starUiKilo.diagnostics", () => ({ ...this.diagnostics, bridgePort: this.bridge.port, snapshot: this.snapshot() }))
@@ -99,6 +124,18 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
       }),
     )
 
+    this.registerCopilotTools()
+    this.refreshCopilotRoster()
+    const agentWatcher = vscode.workspace.createFileSystemWatcher("**/.github/{agents,chatmodes}/*.md")
+    for (const ev of [agentWatcher.onDidCreate, agentWatcher.onDidChange, agentWatcher.onDidDelete]) {
+      this.disposables.push(ev(() => this.refreshCopilotRoster()))
+    }
+    this.disposables.push(
+      agentWatcher,
+      vscode.workspace.onDidChangeWorkspaceFolders(() => this.refreshCopilotRoster()),
+      vscode.extensions.onDidChange(() => this.refreshCopilotRoster()),
+    )
+
     this.statusBar.command = "starUiKilo.openOffice"
     this.updateStatusBar(this.snapshot())
 
@@ -116,12 +153,14 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     }, 1000)
 
     await this.maybeUpdatePlugin()
+    this.maybeUpdateCopilotHooks()
     if (!this.context.globalState.get("welcomed")) {
       await this.context.globalState.update("welcomed", true)
       this.openPanel(true)
     }
     await this.warnLegacyKilo()
     await this.maybeOfferConnect()
+    await this.maybeOfferCopilot()
   }
 
   dispose(): void {
@@ -284,6 +323,12 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
         return this.openKilo()
       case "createTeam":
         return this.createTeam()
+      case "connectCopilot":
+        return this.connectCopilot()
+      case "disconnectCopilot":
+        return this.disconnectCopilot()
+      case "openCopilot":
+        return this.openCopilotChat()
       case "openSettings":
         return vscode.commands.executeCommand("workbench.action.openSettings", CONFIG)
     }
@@ -340,13 +385,19 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     const lastEventAt = this.model.lastEventAt
     const live = this.model.liveInstances().length > 0 || (!!lastEventAt && Date.now() - lastEventAt < 90_000)
     const kiloVersion = vscode.extensions.getExtension(KILO_EXTENSION_ID)?.packageJSON?.version as string | undefined
+    const copilotLive = !!this.copilotLastEventAt && Date.now() - this.copilotLastEventAt < 10 * 60_000
+    const copilotConnected = this.copilotHooks.isInstalled()
     return {
       pluginInstalled: this.installer.isInstalled(),
       kiloDetected: !!kiloVersion || fs.existsSync(kiloConfigDir(this.cfg().get("kiloConfigDir"))),
       kiloLegacyVersion: isLegacyKilo(kiloVersion) ? kiloVersion : undefined,
-      live: live && !this.demo.active,
-      canPrompt: this.demo.active,
+      live: (live || copilotLive) && !this.demo.active,
+      // Messages to Copilot agents go through Copilot Chat, which is always there when Copilot is.
+      canPrompt: this.demo.active || (copilotConnected && this.copilotDetected()),
       demo: this.demo.active,
+      copilotConnected,
+      copilotDetected: this.copilotDetected(),
+      copilotLive: copilotLive && !this.demo.active,
     }
   }
 
@@ -406,6 +457,9 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
       return { id: "", ok: true, sessionID: sid }
     }
     const char = this.model.getCharacter(agent)
+    if (char?.host === "copilot" || (!char && this.copilotRoster.some((a) => a.name === agent))) {
+      return this.promptCopilot(agent, clean)
+    }
     const target = this.model.liveInstances(dir, process.pid)[0]
     if (!target) {
       return {
@@ -443,12 +497,23 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
 
   /** Stops a meeting, one character's running sessions, or everyone's. */
   private async stop(agent?: string, meetingID?: string): Promise<void> {
-    const sessions = meetingID ? this.model.busySessionsOfMeeting(meetingID) : this.model.busySessions(agent)
+    let sessions = meetingID ? this.model.busySessionsOfMeeting(meetingID) : this.model.busySessions(agent)
     if (!sessions.length) return
     this.log(`Stopping ${meetingID ? `meeting ${meetingID}` : (agent ?? "everyone")}: ${sessions.map((s) => s.sessionID).join(", ")}`)
     if (this.demo.active) {
       this.demo.abort(sessions.map((s) => s.sessionID))
       return
+    }
+    const copilot = sessions.filter((s) => this.model.hostOf(s.sessionID) === "copilot")
+    if (copilot.length) {
+      // Copilot offers no per-session stop to other extensions: this cancels the request of the chat in view.
+      try {
+        await vscode.commands.executeCommand("workbench.action.chat.cancel")
+      } catch (err) {
+        this.log(`Could not stop Copilot: ${String(err)}`)
+      }
+      sessions = sessions.filter((s) => !copilot.includes(s))
+      if (!sessions.length) return
     }
     const target = this.model.liveInstances(sessions[0].dir, process.pid)[0]
     if (!target) {
@@ -469,6 +534,7 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     const char = this.model.getCharacter(agent)
     if (!char?.sessionID) return { messages: [] }
     if (this.demo.active) return { sessionID: char.sessionID, messages: this.demo.transcript(agent, char.sessionTitle) }
+    if (char.host === "copilot") return { sessionID: char.sessionID, messages: this.copilotActivity.transcript(char.sessionID, agent) }
     const target = this.model.liveInstances(char.teammate ? undefined : char.sessionDir, process.pid)[0]
     if (!target) return { sessionID: char.sessionID, error: "Kilo Code is not connected." }
     const result = await this.bridge.sendCommand(
@@ -487,6 +553,11 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     if (!sessions.length) return { messages: [] }
     const rootSpeaker = sessions[0].sessionID === meetingID ? sessions[0].speaker : undefined
     if (this.demo.active) return { sessionID: meetingID, messages: this.demo.meetingTranscript(sessions.map((s) => s.speaker)) }
+    if (this.model.hostOf(meetingID) === "copilot") {
+      const merged = sessions.flatMap((s) => this.copilotActivity.transcript(s.sessionID, s.speaker).filter((m) => m.role === "assistant" || s.sessionID === meetingID))
+      merged.sort((a, b) => (a.time ?? 0) - (b.time ?? 0))
+      return { sessionID: meetingID, messages: merged }
+    }
     const target = this.model.liveInstances(sessions[0].dir, process.pid)[0]
     if (!target) return { sessionID: meetingID, error: "Kilo Code is not connected." }
     const results = await Promise.all(
@@ -552,7 +623,8 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
 
   /** The exact text the plugin adds to an agent's system prompt. */
   private async briefing(agent: string): Promise<{ text?: string; error?: string }> {
-    if (this.demo.active) return { error: "Connect Kilo Code to see the briefing." }
+    if (this.demo.active) return { error: "Connect Kilo Code or GitHub Copilot to see the briefing." }
+    if (this.isCopilotAgent(agent)) return { text: this.copilotBriefingFor(agent) }
     const target = this.model.liveInstances(undefined, process.pid)[0]
     if (!target) return { error: "Kilo Code is not connected." }
     const result = await this.bridge.sendCommand({ pid: target.pid, dir: target.dir }, { kind: "briefing", agent }, 10_000)
@@ -561,6 +633,7 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
 
   private async openSession(agent: string): Promise<void> {
     const char = this.model.getCharacter(agent)
+    if (char?.host === "copilot" || this.isCopilotAgent(agent)) return this.openCopilotChat()
     if (!char?.sessionID) return this.openKilo()
     await this.openKiloSession(char.sessionID, char.sessionTitle ?? agent, char.sessionDir)
   }
@@ -681,6 +754,7 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
       this.model.clear()
       this.demo.start()
     }
+    if (!this.demo.active) this.refreshCopilotRoster()
     this.scheduleBroadcast()
   }
 
@@ -688,7 +762,7 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
   private async createTeam(): Promise<void> {
     const preset = await vscode.window.showQuickPick(
       TEAM_PRESETS.map((p) => ({ label: p.label, detail: p.detail, preset: p })),
-      { title: "Create a virtual team of Kilo agents", placeHolder: "Pick a kind of team" },
+      { title: "Create a virtual team of agents", placeHolder: "Pick a kind of team" },
     )
     if (!preset) return
     const roles = preset.preset.roles.map((id) => ROLE_TEMPLATES.find((r) => r.id === id)).filter((r) => !!r)
@@ -697,30 +771,43 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
       { canPickMany: true, title: `${preset.preset.label}: team members`, placeHolder: "Pick the team members" },
     )
     if (!picks?.length) return
+    const format = await this.pickAgentFormat()
+    if (!format) return
     const folders = vscode.workspace.workspaceFolders ?? []
-    const targets: { label: string; description: string; dir: string }[] = folders.map((f) => ({
-      label: `Project: ${f.name}`,
-      description: ".kilo/agent/ (can be committed and shared)",
-      dir: path.join(f.uri.fsPath, ".kilo", "agent"),
-    }))
-    targets.push({
-      label: "Global",
-      description: "~/.config/kilo/agent/ (all your projects)",
-      dir: path.join(kiloConfigDir(this.cfg().get("kiloConfigDir")), "agent"),
-    })
+    const targets: { label: string; description: string; dir: string }[] =
+      format === "copilot"
+        ? folders.map((f) => ({
+            label: `Project: ${f.name}`,
+            description: ".github/agents/ (can be committed and shared)",
+            dir: path.join(f.uri.fsPath, ".github", "agents"),
+          }))
+        : folders.map((f) => ({
+            label: `Project: ${f.name}`,
+            description: ".kilo/agent/ (can be committed and shared)",
+            dir: path.join(f.uri.fsPath, ".kilo", "agent"),
+          }))
+    targets.push(
+      format === "copilot"
+        ? { label: "Global", description: "~/.copilot/agents/ (all your projects)", dir: path.join(copilotHome(), "agents") }
+        : { label: "Global", description: "~/.config/kilo/agent/ (all your projects)", dir: path.join(kiloConfigDir(this.cfg().get("kiloConfigDir")), "agent") },
+    )
     const target = targets.length === 1 ? targets[0] : await vscode.window.showQuickPick(targets, { title: "Where should the team live?" })
     if (!target) return
     try {
       const { created, skipped } = writeRoles(
         target.dir,
         picks.map((p) => p.role),
+        format,
       )
+      this.refreshCopilotRoster()
       this.log(`Team written to ${target.dir}: created ${created.join(", ") || "none"}, kept ${skipped.join(", ") || "none"}`)
       const pick = await vscode.window.showInformationMessage(
         `Team ready in ${target.dir}` +
           (created.length ? ` (new: ${created.join(", ")})` : "") +
           (skipped.length ? ` (already there: ${skipped.join(", ")})` : "") +
-          ". Reload the window so Kilo Code meets them.",
+          (format === "copilot"
+            ? ". Pick the manager in the agent picker of Copilot Chat."
+            : ". Reload the window so Kilo Code meets them."),
         "Reload Window",
         "Open folder",
       )
@@ -791,6 +878,167 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
       )
     }
     await vscode.window.showTextDocument(vscode.Uri.file(file))
+  }
+
+  // ---------- GitHub Copilot ----------
+  private copilotDetected(): boolean {
+    return !!vscode.extensions.getExtension(COPILOT_EXTENSION_ID) || !!vscode.extensions.getExtension("GitHub.copilot")
+  }
+
+  private isCopilotAgent(agent: string): boolean {
+    const char = this.model.getCharacter(agent)
+    if (char?.host) return char.host === "copilot"
+    return this.copilotRoster.some((a) => a.name === agent)
+  }
+
+  /** Copilot custom agents of the workspace and of the user, plus Copilot itself. */
+  private refreshCopilotRoster(): void {
+    if (!this.copilotHooks.isInstalled()) {
+      this.copilotRoster = []
+      return
+    }
+    const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath)
+    this.copilotRoster = readCopilotAgents(agentDirs(folders))
+    this.onPayload([{ t: "roster", agents: this.copilotRoster }], undefined)
+  }
+
+  private copilotBriefingFor(agent: string): string {
+    return copilotBriefing(agent, this.copilotRoster, profilesFile(starHome()))
+  }
+
+  private onCopilotHook(payload: HookPayload): { additionalContext?: string } | undefined {
+    const dir = payload.events.find((e) => e.dir)?.dir
+    if (!this.accept(payload.source, dir)) return undefined
+    this.copilotLastEventAt = Date.now()
+    for (const ev of payload.events) this.copilotActivity.record(ev)
+    if (!this.demo.active) this.onPayload(payload.events, payload.source)
+    if (!payload.briefingFor || !this.cfg().get<boolean>("copilot.briefing", true)) return undefined
+    try {
+      return { additionalContext: this.copilotBriefingFor(String(payload.briefingFor)) }
+    } catch (err) {
+      this.log(`Could not build the briefing of ${payload.briefingFor}: ${String(err)}`)
+      return undefined
+    }
+  }
+
+  /** Opens Copilot Chat with the message, in the agent's mode (custom agent) when it has one. */
+  private async promptCopilot(agent: string, text: string): Promise<PluginResult> {
+    const info = this.copilotRoster.find((a) => a.name === agent)
+    const subagent = info?.mode === "subagent"
+    const mode = agent === COPILOT_AGENT || subagent || !info ? "agent" : agent
+    const query = subagent ? `Run the ${agent} agent as a subagent for this: ${text}` : text
+    const autoSend = this.cfg().get<boolean>("copilot.sendImmediately", true)
+    try {
+      try {
+        await vscode.commands.executeCommand("workbench.action.chat.open", { query, mode, isPartialQuery: !autoSend })
+      } catch {
+        await vscode.commands.executeCommand("workbench.action.chat.open", { query, isPartialQuery: !autoSend })
+      }
+    } catch (err) {
+      return { id: "", ok: false, error: `Could not open Copilot Chat (${String(err)})` }
+    }
+    this.model.notePrompt(agent, text)
+    this.scheduleBroadcast()
+    return { id: "", ok: true }
+  }
+
+  private async openCopilotChat(): Promise<void> {
+    if (!this.copilotDetected()) {
+      const pick = await vscode.window.showInformationMessage("GitHub Copilot Chat is not installed in this VS Code.", "Show GitHub Copilot Chat")
+      if (pick) await vscode.commands.executeCommand("workbench.extensions.search", COPILOT_EXTENSION_ID)
+      return
+    }
+    try {
+      await vscode.commands.executeCommand("workbench.action.chat.open")
+    } catch (err) {
+      this.log(`Could not open Copilot Chat: ${String(err)}`)
+    }
+  }
+
+  private async connectCopilot(): Promise<void> {
+    try {
+      const file = this.copilotHooks.install()
+      this.log(`Installed the Copilot hooks at ${file}`)
+      this.refreshCopilotRoster()
+      this.scheduleBroadcast()
+      void vscode.window.showInformationMessage(
+        `Star Office is connected to GitHub Copilot: hooks were written to ${file}. They apply to new Copilot agent sessions, in VS Code and in the Copilot CLI.`,
+      )
+    } catch (err) {
+      void vscode.window.showErrorMessage(`Star UI: could not install the Copilot hooks (${String(err)}).`)
+    }
+  }
+
+  private async disconnectCopilot(): Promise<void> {
+    const removed = this.copilotHooks.uninstall()
+    this.log(removed ? `Removed ${this.copilotHooks.target}` : "Copilot hooks were not installed")
+    this.refreshCopilotRoster()
+    this.scheduleBroadcast()
+    void vscode.window.showInformationMessage(removed ? "The Star UI hooks were removed from GitHub Copilot." : "The Star UI hooks were not installed.")
+  }
+
+  /** The hook file holds absolute paths to VS Code's runtime and to this extension: keep them current. */
+  private maybeUpdateCopilotHooks(): void {
+    if (!this.copilotHooks.isInstalled() || !this.copilotHooks.isOutdated()) return
+    try {
+      this.copilotHooks.install()
+      this.log("Updated the Copilot hooks for this VS Code and extension version")
+    } catch (err) {
+      this.log(`Could not update the Copilot hooks: ${String(err)}`)
+    }
+  }
+
+  private async maybeOfferCopilot(): Promise<void> {
+    if (this.copilotHooks.isInstalled() || this.context.globalState.get("copilotOffered") || !this.copilotDetected()) return
+    await this.context.globalState.update("copilotOffered", true)
+    const pick = await vscode.window.showInformationMessage(
+      "Star UI: show your GitHub Copilot agents in the pixel office? This adds a small hook file to ~/.copilot/hooks.",
+      "Connect Copilot",
+      "Not now",
+    )
+    if (pick === "Connect Copilot") await this.connectCopilot()
+  }
+
+  private async pickAgentFormat(): Promise<AgentFormat | undefined> {
+    const kilo = !!vscode.extensions.getExtension(KILO_EXTENSION_ID) || this.installer.isInstalled()
+    const copilot = this.copilotDetected() || this.copilotHooks.isInstalled()
+    if (kilo !== copilot) return copilot ? "copilot" : "kilo"
+    const pick = await vscode.window.showQuickPick(
+      [
+        { label: "GitHub Copilot", description: ".github/agents/*.agent.md", format: "copilot" as const },
+        { label: "Kilo Code", description: ".kilo/agent/*.md", format: "kilo" as const },
+      ],
+      { title: "Which coding agent should run the team?" },
+    )
+    return pick?.format
+  }
+
+  /** The `remember` tool for Copilot agents: notes land in the same profiles as Kilo's. */
+  private registerCopilotTools(): void {
+    const lm = (vscode as { lm?: typeof vscode.lm }).lm
+    if (typeof lm?.registerTool !== "function") return
+    try {
+      this.disposables.push(
+        lm.registerTool<{ note?: string; scope?: string; agent?: string }>("starui_remember", {
+          prepareInvocation: (options) => ({
+            invocationMessage: `Remembering: ${String(options.input?.note ?? "").slice(0, 80)}`,
+          }),
+          invoke: async (options) => {
+            const note = String(options.input?.note ?? "").trim()
+            const text = (t: string) => new vscode.LanguageModelToolResult([new vscode.LanguageModelTextPart(t)])
+            if (!note) return text("Nothing to remember: the note is empty.")
+            const rawAgent = String(options.input?.agent ?? "").trim()
+            const agent = /^[\w.-]{1,60}$/.test(rawAgent) ? rawAgent : COPILOT_AGENT
+            const team = options.input?.scope === "team"
+            addNote(profilesFile(starHome()), team ? { kind: "team" } : { kind: "agent", name: agent }, note, agent)
+            this.log(`${agent} saved a note for ${team ? "the team" : "itself"}`)
+            return text(team ? "Saved in the team memory." : `Saved in the memory of ${agent}.`)
+          },
+        }),
+      )
+    } catch (err) {
+      this.log(`Could not register the remember tool: ${String(err)}`)
+    }
   }
 
   // ---------- misc ----------

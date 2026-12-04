@@ -1,6 +1,7 @@
 import { isAbortError, toolState } from "./mapping"
 import type {
   AgentDetail,
+  AgentHost,
   BridgeEvent,
   BridgeSource,
   CharacterView,
@@ -26,6 +27,7 @@ interface SessionRecord {
   agent?: string
   teammate?: string
   dir?: string
+  host?: AgentHost
   status: SessionStatus | "unknown"
   statusMessage?: string
   tools: Map<string, ActiveTool>
@@ -159,6 +161,7 @@ export class OfficeModel {
 
     const rec = this.ensure(sid, now, ev.dir)
     rec.updatedAt = now
+    if (ev.host) rec.host = ev.host
 
     switch (ev.t) {
       case "session": {
@@ -306,6 +309,11 @@ export class OfficeModel {
     return [...ids].map((id) => ({ sessionID: id, dir: this.sessions.get(id)?.dir }))
   }
 
+  /** Who runs a session: Kilo Code (default) or GitHub Copilot. */
+  hostOf(sessionID: string): AgentHost {
+    return this.sessions.get(sessionID)?.host ?? "kilo"
+  }
+
   getCharacter(name: string, now = Date.now()): CharacterView | undefined {
     const snap = this.snapshot(
       { pluginInstalled: true, kiloDetected: true, live: true, canPrompt: true, demo: false },
@@ -392,6 +400,7 @@ export class OfficeModel {
       builtIn: info?.builtIn,
       teammate: info?.teammate,
       repo: info?.repo,
+      host: info?.host ?? focus?.host,
     }
     if (!focus) {
       return { ...base, state: "idle", detail: { kind: "idle" }, busy: false, activeSessions: 0, isSubagent: false, updatedAt: 0 }

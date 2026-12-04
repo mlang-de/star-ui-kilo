@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **GitHub Copilot support**, next to Kilo Code. *Star UI: Connect to GitHub Copilot* installs a user-level hook file (`~/.copilot/hooks/star-ui.json`). Copilot agent sessions in VS Code (and in the Copilot CLI) then show up in the office: tool calls, sub-agents as teammates joining a meeting, permission requests, compaction, errors.
+- Copilot custom agents (`.github/agents/*.agent.md`, `~/.copilot/agents`) appear as characters. Messages written in the office open Copilot Chat with that agent; *Stop* cancels the running Copilot request.
+- *Create a Virtual Team of Agents* can write the team as Copilot custom agents. The manager gets the `agent` tool and its teammates as `agents`; read-only roles get no edit tools.
+- Copilot agents receive the team briefing (role, teammates, profiles, memory) when a session or a sub-agent starts, and a `remember` tool (`#remember`) that saves notes in the same profiles as Kilo.
+- New settings: `starUiKilo.copilot.briefing`, `starUiKilo.copilot.sendImmediately`.
+
 ## 0.1.5
 
 - Agents walk around walls and furniture, and go to the room that matches what they do: office when working, lounge when idle, server room on errors, bedroom during retries and compaction.

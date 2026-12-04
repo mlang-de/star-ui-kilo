@@ -363,18 +363,64 @@ export function renderAgent(role: RoleTemplate): string {
   ].join("\n")
 }
 
-/** Writes the selected roles into <dir>/<id>.md, never overwriting existing files. */
-export function writeRoles(agentDir: string, roles: RoleTemplate[]): { created: string[]; skipped: string[] } {
+/** The role prompt with GitHub Copilot's tool names instead of Kilo's. */
+export function copilotPrompt(prompt: string): string {
+  return prompt
+    .replace(/with `subagent_type` set to the teammate's name/g, "with the teammate's name as the agent to run")
+    .replace(/the subagents of the `task` tool/g, "the agents you can run as subagents with the `agent` tool")
+    .replace(/the `task` tool/g, "the `agent` tool (run a subagent)")
+    .replace(/`task`/g, "`agent`")
+    .replace(/with read, grep and glob/g, "with the read and search tools")
+}
+
+// Copilot tool sets (unknown names are ignored by Copilot). Remember = Star UI's language model tool.
+const COPILOT_READ_TOOLS = ["read", "search", "web", "todo", "starui_remember"]
+
+/**
+ * A GitHub Copilot custom agent (.github/agents/<id>.agent.md). Kilo permissions become tool lists:
+ * no `edit` means no edit tools, no `bash` means no terminal. The manager may run its teammates.
+ */
+export function renderCopilotAgent(role: RoleTemplate, teammates: string[] = []): string {
+  const fm = (role.frontmatter ?? []).join("\n")
+  const noEdit = /edit:\s*deny/.test(fm)
+  const noBash = /bash:\s*deny/.test(fm)
+  const lead = role.mode === "primary"
+  const tools = noEdit ? [...COPILOT_READ_TOOLS, ...(noBash ? [] : ["execute"]), ...(lead ? ["agent"] : [])] : undefined
+  const list = (items: string[]) => `[${items.map((t) => `'${t}'`).join(", ")}]`
+  return [
+    "---",
+    `name: ${role.id}`,
+    `description: ${JSON.stringify(role.description)}`,
+    ...(tools ? [`tools: ${list(tools)}`] : []),
+    ...(lead ? [`agents: ${teammates.length ? list(teammates) : "['*']"}`] : []),
+    "---",
+    copilotPrompt(role.prompt),
+    "",
+  ].join("\n")
+}
+
+export type AgentFormat = "kilo" | "copilot"
+
+/**
+ * Writes the selected roles, never overwriting existing files: <dir>/<id>.md for Kilo,
+ * <dir>/<id>.agent.md for GitHub Copilot.
+ */
+export function writeRoles(
+  agentDir: string,
+  roles: RoleTemplate[],
+  format: AgentFormat = "kilo",
+): { created: string[]; skipped: string[] } {
   fs.mkdirSync(agentDir, { recursive: true })
   const created: string[] = []
   const skipped: string[] = []
+  const names = roles.map((r) => r.id)
   for (const role of roles) {
-    const file = path.join(agentDir, `${role.id}.md`)
+    const file = path.join(agentDir, format === "copilot" ? `${role.id}.agent.md` : `${role.id}.md`)
     if (fs.existsSync(file)) {
       skipped.push(role.id)
       continue
     }
-    fs.writeFileSync(file, renderAgent(role))
+    fs.writeFileSync(file, format === "copilot" ? renderCopilotAgent(role, names.filter((n) => n !== role.id)) : renderAgent(role))
     created.push(role.id)
   }
   return { created, skipped }

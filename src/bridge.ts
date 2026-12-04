@@ -5,6 +5,11 @@ import * as path from "node:path"
 import { instanceKey } from "./office"
 import type { BridgePayload, PluginCommand, PluginResult } from "./protocol"
 
+/** What the Copilot hook script posts to /v1/hook. */
+export interface HookPayload extends BridgePayload {
+  briefingFor?: string
+}
+
 const MAX_BODY = 1024 * 1024
 const POLL_HOLD_MS = 25_000
 
@@ -33,6 +38,8 @@ export class Bridge {
     private readonly home: string,
     private readonly onEvents: (payload: BridgePayload) => void,
     private readonly version = "0",
+    /** GitHub Copilot hook events; may answer with context for the agent (its briefing). */
+    private readonly onHook?: (payload: HookPayload) => { additionalContext?: string } | undefined,
   ) {}
 
   get registryFile(): string | undefined {
@@ -140,6 +147,21 @@ export class Bridge {
         }
       })
       this.release(key)
+      return
+    }
+
+    if (req.method === "POST" && url.pathname === "/v1/hook") {
+      readJson(req)
+        .then((body) => {
+          const payload = body as HookPayload
+          if (!payload || !Array.isArray(payload.events)) return json(res, 400, { error: "bad request" })
+          let reply: { additionalContext?: string } | undefined
+          try {
+            reply = this.onHook?.(payload)
+          } catch {}
+          json(res, 200, { ok: true, ...(reply ?? {}) })
+        })
+        .catch(() => json(res, 400, { error: "bad request" }))
       return
     }
 

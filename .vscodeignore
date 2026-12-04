@@ -4,6 +4,7 @@
 !CHANGELOG.md
 !LICENSE
 !dist/extension.js
+!dist/copilot-hook.js
 !plugin/star-ui-kilo.js
 !media/**
 !images/icon.png

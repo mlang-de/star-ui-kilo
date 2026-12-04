@@ -1,10 +1,12 @@
-# Star UI for Kilo Code
+# Star UI for Kilo Code & GitHub Copilot
 
-**A pixel-art office for your [Kilo Code](https://kilo.ai) agents.** Watch your multi-agent team work in real time inside VS Code, follow their meetings, and talk to any of them.
+**A pixel-art office for your [Kilo Code](https://kilo.ai) and [GitHub Copilot](https://code.visualstudio.com/docs/copilot/overview) agents.** Watch your multi-agent team work in real time inside VS Code, follow their meetings, and talk to any of them.
 
 ![The Star Office running inside VS Code, with the Kilo agents at work](images/screenshot-office.png)
 
 Kilo Code already runs several agents at once: primary agents (Code, Plan, Debug, Orchestrator…), sub-agents it delegates to (Explore, General…), your own custom agents, and parallel sessions in the Agent Manager. But all of that happens in text. Star UI turns it into a little office, forked from [Star-Office-UI](https://github.com/ringhyacinth/Star-Office-UI): every Kilo agent is a character that walks to the room matching what it does. Working agents gather in the office around the lead's desk, with a laptop, a terminal or a book; idle ones take a break in the lounge; an agent in trouble scratches its head in the server room; one waiting for the API naps in the bedroom.
+
+> **New: GitHub Copilot.** Star UI also works with Copilot's agent mode in VS Code. See [GitHub Copilot](#github-copilot) for what it shows and how it connects. Kilo Code support is unchanged; both can run side by side.
 
 ## Features
 
@@ -106,12 +108,65 @@ The same one Kilo Code would use: the model picked for that agent in Kilo Code, 
 - No network access: the extension and the plugin only use `127.0.0.1`; the office, fonts and art are bundled.
 - Messages sent from the office go through Kilo's normal permission system: Kilo still asks before running commands or editing files. *Stop* uses Kilo's own abort, like the stop button in Kilo Code.
 
+## GitHub Copilot
+
+Copilot does not expose its chat sessions to other extensions, but its agents run **hooks**: commands started at fixed points of a session, with the event as JSON on stdin. The same hook files are read by Copilot in VS Code, the GitHub Copilot app and the Copilot CLI. Star UI uses them as its event source.
+
+### Getting started with Copilot
+
+1. Install **GitHub Copilot Chat** and use agent mode as usual.
+2. Run **Star UI: Connect to GitHub Copilot** (or click **Connect Copilot** in the office). Star UI writes `~/.copilot/hooks/star-ui.json` (`$COPILOT_HOME/hooks/` when set).
+3. Start a new Copilot agent session. The Copilot character and its sub-agents show up in the office.
+
+**Disconnect from GitHub Copilot** deletes that file only.
+
+### How it works with Copilot
+
+```
+Copilot agent session (VS Code, Copilot app or CLI)
+  └─ hook: VS Code's runtime runs dist/copilot-hook.js  (event JSON on stdin)
+                        │  short metadata: session, agent, tool name, a file or command name
+                        ▼
+                  127.0.0.1 bridge of each open VS Code window  ──▶  briefing back (session / sub-agent start)
+                        │
+Star UI ────────────────┴─ office model ─▶ pixel office (webview) + status bar
+```
+
+- The hook file runs `dist/copilot-hook.js` with the runtime of VS Code itself (`ELECTRON_RUN_AS_NODE=1`), so you do not need Node.js. The paths are refreshed when VS Code or Star UI updates.
+- The script reads the event, keeps only metadata (no file contents, no command arguments, no model output) and posts it to the bridge. It always exits with success and an empty answer within 2.5 seconds, so it can never block or deny a Copilot action.
+- Hooks are subscribed for: `sessionStart`, `userPromptSubmitted`, `preToolUse`, `postToolUse`, `postToolUseFailure`, `permissionRequest`, `subagentStart`, `subagentStop`, `agentStop`, `preCompact`, `errorOccurred` and `sessionEnd`.
+- Each window keeps the sessions whose working folder is inside its workspace (or all of them with `starUiKilo.scope: all`).
+
+### What you get with Copilot
+
+| Feature | Kilo Code | GitHub Copilot |
+|---|---|---|
+| Live office: rooms, animations, "needs you" alerts | ✓ | ✓ (hooks) |
+| Sub-agents joining a meeting | ✓ | ✓ (`subagentStart` / `subagentStop`) |
+| Custom agents as characters | ✓ | ✓ (`.github/agents/*.agent.md`, `~/.copilot/agents/`) |
+| Send a message from the office | in Kilo, directly | opens Copilot Chat with the message and the agent selected |
+| Office chat | full conversation | the request and the tools each agent ran (Copilot keeps the conversation itself in Copilot Chat) |
+| Stop | per session | cancels the running request in Copilot Chat |
+| Team briefing | every turn | at session and sub-agent start (`additionalContext`) |
+| `remember` tool | ✓ | ✓ (`#remember`, a VS Code language model tool) |
+| Linked folders readable without asking | ✓ | listed in the briefing; Copilot still asks before reading outside the workspace |
+| `ask_teammate` across repositories | ✓ | not yet |
+| Virtual team | `.kilo/agent/*.md` | `.github/agents/*.agent.md` |
+
+Limits that come from Copilot's hooks today:
+
+- The main character is always **copilot**: hooks do not say which custom agent is selected in the chat. Sub-agents are named, so a team run by the manager shows every teammate by name.
+- Hooks apply to sessions started after you connect.
+- Organizations can restrict hooks with the `ChatHooks` policy. User hooks such as Star UI's are not turned off by `chat.useHooks: false`.
+
 ## Your virtual team
 
-Run **Star UI: Create a Virtual Team of Agents**, pick a preset, then the roles, and choose where the team lives:
+Run **Star UI: Create a Virtual Team of Agents**, pick a preset, then the roles, then Kilo Code or GitHub Copilot (asked only when both are there), and choose where the team lives:
 
-- **Project** (`.kilo/agent/*.md`): shared with everyone working on the repo, if you commit it;
-- **Global** (`~/.config/kilo/agent/*.md`): available in all your projects.
+- **Project** (`.kilo/agent/*.md`, or `.github/agents/*.agent.md` for Copilot): shared with everyone working on the repo, if you commit it;
+- **Global** (`~/.config/kilo/agent/*.md`, or `~/.copilot/agents/` for Copilot): available in all your projects.
+
+For Copilot, the manager gets the `agent` tool and its teammates in `agents`, so it runs them as sub-agents; roles that cannot edit get only read, search, web, todo and terminal tools (the manager not even the terminal). Pick the manager in Copilot Chat's agent picker and give it the whole task.
 
 Existing agent files are never overwritten.
 
@@ -181,6 +236,9 @@ After a reload, every Kilo agent gets an **`ask_teammate`** tool. When the agent
 | Star UI: Open the Office in an Editor Tab | Big view of the office |
 | Star UI: Connect to Kilo Code | Installs the Kilo plugin (see [What Connect changes](#how-it-works)) |
 | Star UI: Disconnect from Kilo Code | Deletes the Kilo plugin |
+| Star UI: Connect to GitHub Copilot | Writes the Copilot hook file (see [GitHub Copilot](#github-copilot)) |
+| Star UI: Disconnect from GitHub Copilot | Deletes the Copilot hook file |
+| Star UI: Open GitHub Copilot Chat | Focuses Copilot Chat |
 | Star UI: Create a Virtual Team of Agents | Writes ready-made Kilo agents |
 | Star UI: Add a Teammate from Another Repository | Adds a cross-repo expert to `team.json` |
 | Star UI: Edit the Cross-Repository Team File | Opens `team.json` |
@@ -203,6 +261,8 @@ The **★ Star Office** view in the activity bar opens the office when you click
 | `starUiKilo.openConversationAfterPrompt` | `false` | Open the Kilo conversation in Kilo Code after sending a message from the office |
 | `starUiKilo.statusBar` | `true` | Show the status bar item |
 | `starUiKilo.kiloConfigDir` | `""` | Kilo config folder (default `KILO_CONFIG_DIR` or `~/.config/kilo`) |
+| `starUiKilo.copilot.briefing` | `true` | Give Copilot agents their team briefing at session and sub-agent start |
+| `starUiKilo.copilot.sendImmediately` | `true` | Send office messages to Copilot Chat right away; off = only type them into the chat input |
 
 ## Troubleshooting
 
@@ -248,5 +308,5 @@ Releases are published by GitHub Actions when a `v*` tag is pushed (only the own
 
 Code is under the MIT License. **The art assets are not**: their authors allow non-commercial use only, and they must be replaced for any commercial use. See [LICENSE](LICENSE).
 
-This is an independent community project, not affiliated with Kilo Code.
+This is an independent community project, not affiliated with Kilo Code or GitHub.
 

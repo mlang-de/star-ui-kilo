@@ -107,3 +107,16 @@ export function forgetNote(file: string, target: ProfileTarget, id: string): voi
   holder.memory = holder.memory.filter((n: unknown) => String((n as { id?: unknown })?.id ?? "") !== id)
   write(file, raw)
 }
+
+export const MAX_NOTES = 40
+export const MAX_NOTE_CHARS = 500
+
+/** Appends a note saved by an agent (the `remember` tool), for itself or for the whole team. */
+export function addNote(file: string, target: ProfileTarget, text: string, by: string, now = Date.now()): MemoryNote {
+  const raw = readRaw(file)
+  const holder = holderOf(raw, target, true)!
+  const note: MemoryNote = { id: `${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`, text: text.slice(0, MAX_NOTE_CHARS), at: now, by }
+  holder.memory = [...(Array.isArray(holder.memory) ? holder.memory : []), note].slice(-MAX_NOTES)
+  write(file, raw)
+  return note
+}

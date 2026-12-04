@@ -1,7 +1,7 @@
 {
   "name": "star-ui-kilo",
-  "displayName": "Star UI for Kilo Code",
-  "description": "A pixel-art office for your Kilo Code agents: watch your multi-agent team work, follow their meetings, and talk to any of them.",
+  "displayName": "Star UI for Kilo Code & GitHub Copilot",
+  "description": "A pixel-art office for your Kilo Code and GitHub Copilot agents: watch your multi-agent team work, follow their meetings, and talk to any of them.",
   "version": "0.1.5",
   "publisher": "desanterre",
   "license": "SEE LICENSE IN LICENSE",
@@ -30,6 +30,9 @@
     "kilo",
     "kilo code",
     "kilocode",
+    "github copilot",
+    "copilot",
+    "agent mode",
     "multi-agent",
     "agents",
     "pixel art",
@@ -99,6 +102,16 @@
         "category": "Star UI"
       },
       {
+        "command": "starUiKilo.connectCopilot",
+        "title": "Connect to GitHub Copilot",
+        "category": "Star UI"
+      },
+      {
+        "command": "starUiKilo.disconnectCopilot",
+        "title": "Disconnect from GitHub Copilot",
+        "category": "Star UI"
+      },
+      {
         "command": "starUiKilo.createTeam",
         "title": "Create a Virtual Team of Agents",
         "category": "Star UI"
@@ -124,6 +137,11 @@
         "category": "Star UI"
       },
       {
+        "command": "starUiKilo.openCopilot",
+        "title": "Open GitHub Copilot Chat",
+        "category": "Star UI"
+      },
+      {
         "command": "starUiKilo.showLog",
         "title": "Show Log",
         "category": "Star UI"
@@ -139,7 +157,7 @@
       ]
     },
     "configuration": {
-      "title": "Star UI for Kilo Code",
+      "title": "Star UI",
       "properties": {
         "starUiKilo.language": {
           "type": "string",
@@ -150,7 +168,7 @@
           ],
           "enumDescriptions": [
             "English",
-            "Fran\u00e7ais",
+            "Français",
             "Follow the VS Code display language (French if VS Code is in French, English otherwise)"
           ],
           "default": "en",
@@ -212,18 +230,63 @@
           "type": "string",
           "default": "",
           "description": "Kilo config folder where the plugin is installed. Empty = KILO_CONFIG_DIR, or ~/.config/kilo."
+        },
+        "starUiKilo.copilot.briefing": {
+          "type": "boolean",
+          "default": true,
+          "description": "Give GitHub Copilot agents their team briefing (role, teammates, profiles, memory) when a session or a sub-agent starts."
+        },
+        "starUiKilo.copilot.sendImmediately": {
+          "type": "boolean",
+          "default": true,
+          "description": "Send messages written in the office to Copilot Chat right away. Off: the message is only typed into the chat input, for you to send."
         }
       }
     },
     "viewsWelcome": [
       {
         "view": "starUiKilo.home",
-        "contents": "Your Kilo Code agents, as a pixel office.\n[Open the office](command:starUiKilo.openOffice)\n[Connect to Kilo Code](command:starUiKilo.connect)\n[Create a virtual team](command:starUiKilo.createTeam)\nThe office also lives in the bottom panel, next to the terminal."
+        "contents": "Your Kilo Code and GitHub Copilot agents, as a pixel office.\n[Open the office](command:starUiKilo.openOffice)\n[Connect to GitHub Copilot](command:starUiKilo.connectCopilot)\n[Connect to Kilo Code](command:starUiKilo.connect)\n[Create a virtual team](command:starUiKilo.createTeam)\nThe office also lives in the bottom panel, next to the terminal."
       },
       {
         "view": "starUiKilo.home",
         "contents": "[Try the demo](command:starUiKilo.toggleDemo)",
         "when": "!starUiKilo.kiloLive"
+      }
+    ],
+    "languageModelTools": [
+      {
+        "name": "starui_remember",
+        "toolReferenceName": "remember",
+        "displayName": "Remember (Star UI)",
+        "icon": "$(star-full)",
+        "canBeReferencedInPrompt": true,
+        "userDescription": "Save a durable note in the Star UI profile of an agent or of the whole team.",
+        "modelDescription": "Save a short, durable note that will be part of your team briefing in future conversations: a decision, a convention, a pitfall to avoid. Use scope \"team\" when every teammate should know it. Do not save task progress or temporary state.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "note": {
+              "type": "string",
+              "description": "The fact to remember, self-contained, in one or two sentences"
+            },
+            "scope": {
+              "type": "string",
+              "enum": [
+                "self",
+                "team"
+              ],
+              "description": "Who needs it: \"self\" (default) or \"team\""
+            },
+            "agent": {
+              "type": "string",
+              "description": "Your agent name, as given in your team briefing (e.g. manager, developer). Leave empty if you have none."
+            }
+          },
+          "required": [
+            "note"
+          ]
+        }
       }
     ]
   },

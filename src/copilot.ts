@@ -17,18 +17,19 @@ export const HOOK_FILE = "star-ui.json"
 /** Name of the character for a Copilot session whose agent we do not know (the main chat agent). */
 export const COPILOT_AGENT = "copilot"
 
-// Events we subscribe to (camelCase = the Copilot hook names; VS Code also accepts them).
+// Events we subscribe to. VS Code's own agent harness only knows the PascalCase names (the Copilot
+// harness accepts them too, as aliases); the last four exist only in the Copilot harness.
 export const HOOK_EVENTS = [
-  "sessionStart",
-  "userPromptSubmitted",
-  "preToolUse",
-  "postToolUse",
+  "SessionStart",
+  "UserPromptSubmit",
+  "PreToolUse",
+  "PostToolUse",
+  "SubagentStart",
+  "SubagentStop",
+  "Stop",
+  "PreCompact",
   "postToolUseFailure",
   "permissionRequest",
-  "subagentStart",
-  "subagentStop",
-  "agentStop",
-  "preCompact",
   "errorOccurred",
   "sessionEnd",
 ] as const
@@ -75,12 +76,14 @@ export function hookConfig(dir: string, platform: NodeJS.Platform = process.plat
   const hooks: Record<string, unknown[]> = {}
   for (const name of HOOK_EVENTS) {
     const posix = `sh ${quote(sh)} ${name}`
-    const win = `${quote(cmd)} ${name}`
+    // Without spaces the bare path runs the same in PowerShell and cmd.exe. A quoted path alone is only a
+    // string in PowerShell, which then fails on the argument: VS Code runs Windows hooks in PowerShell.
+    const win = /\s/.test(cmd) ? `& ${quote(cmd)} ${name}` : `${cmd} ${name}`
     hooks[name] = [
       {
         type: "command",
         bash: posix,
-        powershell: `& ${quote(cmd)} ${name}`,
+        powershell: win,
         command: platform === "win32" ? win : posix,
         windows: win,
         linux: posix,

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5-star.4 (fork mlang-de/star-ui-kilo)
+
+- Fix: VS Code never ran the Copilot hooks. The hook file now uses the PascalCase event names VS Code's own agent harness knows (`SessionStart`, `PreToolUse`, `Stop`…; the Copilot harness accepts them too). On Windows the command is the bare launcher path (or `& "…"` when the path has spaces), which runs in PowerShell, where VS Code runs Windows hooks: a quoted path followed by an argument is a PowerShell syntax error.
+- The connection check and the diagnostics report run the exact command line of the hook file, in PowerShell on Windows.
+
 ## 0.1.5-star.3 (fork mlang-de/star-ui-kilo)
 
 - The office follows one coding agent at a time: GitHub Copilot or Kilo Code, never both. New setting `starUiKilo.agent` (`auto`: Copilot once it is connected, else Kilo; `copilot`; `kilo`), a *Use Kilo instead* / *Use Copilot instead* button in the office and the command *Star UI: Switch between Kilo Code and GitHub Copilot*. Events, agents and buttons of the other one are left out; switching starts over with an empty office. Connecting one of them switches to it.

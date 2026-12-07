@@ -129,13 +129,29 @@ describe("Copilot hook file", () => {
     const config = hookConfig("/home/me/.star-ui-kilo/bin", "linux") as { version: number; hooks: Record<string, any[]> }
     assert.equal(config.version, 1)
     assert.deepEqual(Object.keys(config.hooks), [...HOOK_EVENTS])
-    const entry = config.hooks.preToolUse[0]
-    assert.equal(entry.bash, `sh "${path.join("/home/me/.star-ui-kilo/bin", "copilot-hook.sh")}" preToolUse`)
+    // VS Code's own harness only knows PascalCase names.
+    for (const name of ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop", "Stop", "PreCompact"]) {
+      assert.ok(config.hooks[name], name)
+    }
+    const entry = config.hooks.PreToolUse[0]
+    assert.equal(entry.bash, `sh "${path.join("/home/me/.star-ui-kilo/bin", "copilot-hook.sh")}" PreToolUse`)
     assert.equal(entry.command, entry.bash)
     assert.equal(entry.linux, entry.bash)
-    assert.match(entry.powershell, /^& ".+copilot-hook\.cmd" preToolUse$/)
-    assert.match(entry.windows, /^".+copilot-hook\.cmd" preToolUse$/)
-    assert.match((hookConfig("C:\\x", "win32") as any).hooks.agentStop[0].command, /copilot-hook\.cmd" agentStop$/)
+    assert.match(entry.windows, /copilot-hook\.cmd PreToolUse$/)
+  })
+
+  it("writes Windows commands that run in PowerShell and in cmd.exe", () => {
+    const plain = (hookConfig("C:\\Users\\me\\.star-ui-kilo\\bin", "win32") as any).hooks.Stop[0]
+    assert.equal(plain.command, `${path.join("C:\\Users\\me\\.star-ui-kilo\\bin", "copilot-hook.cmd")} Stop`)
+    assert.equal(plain.windows, plain.command)
+    assert.equal(plain.powershell, plain.command)
+    const spaced = (hookConfig("C:\\Users\\Jane Doe\\.star-ui-kilo\\bin", "win32") as any).hooks.Stop[0]
+    assert.match(spaced.windows, /^& ".+copilot-hook\.cmd" Stop$/)
+  })
+
+  it("maps the PascalCase names given as arguments", () => {
+    assert.equal(hookToEvents({ sessionId: "s" }, 1, "Stop").events.some((e) => e.t === "status" && e.status === "idle"), true)
+    assert.equal(hookToEvents({ sessionId: "s", prompt: "x" }, 1, "UserPromptSubmit").events.some((e) => e.t === "status" && e.status === "busy"), true)
   })
 
   it("launchers run the script with VS Code's runtime in node mode", () => {
@@ -271,7 +287,7 @@ describe("Copilot hook script", () => {
     const before = received.length
     // Asynchronous: the bridge answering the hook runs in this very process.
     const res = await new Promise<{ code: number | null; stdout: string }>((resolve) => {
-      const child = spawn("sh", [path.join(home, "bin", "copilot-hook.sh"), "preToolUse"], { env: { ...process.env, STAR_UI_KILO_HOME: home } })
+      const child = spawn("sh", [path.join(home, "bin", "copilot-hook.sh"), "PreToolUse"], { env: { ...process.env, STAR_UI_KILO_HOME: home } })
       let stdout = ""
       child.stdout.on("data", (c) => (stdout += c))
       child.on("close", (code) => resolve({ code, stdout }))

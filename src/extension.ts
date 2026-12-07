@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process"
 import * as fs from "node:fs"
+import * as os from "node:os"
 import * as path from "node:path"
 import * as vscode from "vscode"
 import { Bridge, type HookPayload } from "./bridge"
@@ -982,6 +983,9 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     }
     this.maybeUpdateCopilotHooks()
     this.log(`Hook file: ${this.copilotHooks.target}`)
+    const chat = vscode.workspace.getConfiguration("chat")
+    const useHooks = chat.get<boolean>("useHooks")
+    this.log(`chat.useHooks: ${useHooks ?? "(not set)"}, chat.hookFilesLocations: ${JSON.stringify(chat.get("hookFilesLocations") ?? null)}`)
     this.selfTestReceived = false
     const launcher = path.join(launcherDir(starHome()), process.platform === "win32" ? "copilot-hook.cmd" : "copilot-hook.sh")
     const run = await new Promise<{ code: number | null; stdout: string; error?: string }>((resolve) => {
@@ -1019,6 +1023,12 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
       void vscode.window.showErrorMessage(
         "Star UI: the Copilot hook does not reach this window. See Star UI: Show Log for details, and please report it.",
       )
+    } else if (!real.length && useHooks === false) {
+      const pick = await vscode.window.showWarningMessage(
+        "Star UI works, but agent hooks are turned off in VS Code (chat.useHooks is false), so Copilot never calls it.",
+        "Open setting",
+      )
+      if (pick) await vscode.commands.executeCommand("workbench.action.openSettings", "chat.useHooks")
     } else if (!real.length) {
       void vscode.window.showWarningMessage(
         "Star UI works, but GitHub Copilot has not called its hook yet. Start a new agent session in Copilot Chat. If it stays silent, check that hooks are allowed (setting chat.useHooks, or your organization's Copilot policy).",
@@ -1032,8 +1042,32 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     return line.includes(`sid=${SELF_TEST_SESSION.slice(0, 12)}`)
   }
 
+  /**
+   * VS Code's own ("local") agent harness reads hook files from the folders listed in
+   * chat.hookFilesLocations; the Copilot harness reads ~/.copilot/hooks by itself. List our folder there
+   * too, so the hooks run whichever harness the chat uses.
+   */
+  private async registerHookFolder(add: boolean): Promise<void> {
+    const dir = path.dirname(this.copilotHooks.target)
+    const home = os.homedir()
+    const key = dir.startsWith(home) ? "~" + dir.slice(home.length).replace(/\\/g, "/") : dir
+    try {
+      const cfg = vscode.workspace.getConfiguration("chat")
+      const current = cfg.inspect<Record<string, boolean>>("hookFilesLocations")?.globalValue ?? {}
+      if (add ? current[key] === true : !(key in current)) return
+      const next = { ...current }
+      if (add) next[key] = true
+      else delete next[key]
+      await cfg.update("hookFilesLocations", next, vscode.ConfigurationTarget.Global)
+      this.log(`${add ? "Added" : "Removed"} ${key} ${add ? "to" : "from"} chat.hookFilesLocations`)
+    } catch (err) {
+      this.log(`Could not update chat.hookFilesLocations: ${String(err)}`)
+    }
+  }
+
   private async connectCopilot(): Promise<void> {
     try {
+      await this.registerHookFolder(true)
       const file = this.copilotHooks.install()
       this.log(`Installed the Copilot hooks at ${file}`)
       this.refreshCopilotRoster()
@@ -1048,6 +1082,7 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
 
   private async disconnectCopilot(): Promise<void> {
     const removed = this.copilotHooks.uninstall()
+    await this.registerHookFolder(false)
     this.log(removed ? `Removed ${this.copilotHooks.target}` : "Copilot hooks were not installed")
     this.refreshCopilotRoster()
     this.scheduleBroadcast()
@@ -1056,7 +1091,9 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
 
   /** The hook file holds absolute paths to VS Code's runtime and to this extension: keep them current. */
   private maybeUpdateCopilotHooks(): void {
-    if (!this.copilotHooks.isInstalled() || !this.copilotHooks.isOutdated()) return
+    if (!this.copilotHooks.isInstalled()) return
+    void this.registerHookFolder(true)
+    if (!this.copilotHooks.isOutdated()) return
     try {
       this.copilotHooks.install()
       this.log("Updated the Copilot hooks for this VS Code and extension version")

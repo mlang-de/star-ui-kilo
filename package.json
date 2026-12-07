@@ -2,7 +2,7 @@
   "name": "star-ui-kilo",
   "displayName": "Star UI for Kilo Code & GitHub Copilot",
   "description": "A pixel-art office for your Kilo Code and GitHub Copilot agents: watch your multi-agent team work, follow their meetings, and talk to any of them.",
-  "version": "0.1.5-star.2",
+  "version": "0.1.5-star.3",
   "publisher": "desanterre",
   "license": "SEE LICENSE IN LICENSE",
   "icon": "images/icon.png",
@@ -117,6 +117,11 @@
         "category": "Star UI"
       },
       {
+        "command": "starUiKilo.switchAgent",
+        "title": "Switch between Kilo Code and GitHub Copilot",
+        "category": "Star UI"
+      },
+      {
         "command": "starUiKilo.createTeam",
         "title": "Create a Virtual Team of Agents",
         "category": "Star UI"
@@ -150,6 +155,11 @@
         "command": "starUiKilo.showLog",
         "title": "Show Log",
         "category": "Star UI"
+      },
+      {
+        "command": "starUiKilo.diagnostics.report",
+        "title": "Create a Diagnostics Report",
+        "category": "Star UI"
       }
     ],
     "menus": {
@@ -164,6 +174,21 @@
     "configuration": {
       "title": "Star UI",
       "properties": {
+        "starUiKilo.agent": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "copilot",
+            "kilo"
+          ],
+          "enumDescriptions": [
+            "GitHub Copilot when it is connected, Kilo Code otherwise",
+            "GitHub Copilot only",
+            "Kilo Code only"
+          ],
+          "default": "auto",
+          "description": "Which coding agent the office follows. Only one at a time: events from the other one are ignored."
+        },
         "starUiKilo.language": {
           "type": "string",
           "enum": [

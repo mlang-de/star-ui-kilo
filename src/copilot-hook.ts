@@ -118,6 +118,7 @@ async function main(): Promise<void> {
   } catch {}
   const fallback = process.argv[2]
   const name = eventName(input, fallback)
+  if (!name) logLine(`unknown event (argument ${JSON.stringify(fallback ?? null)}, hook_event_name ${JSON.stringify(input.hook_event_name ?? null)})`)
   const result: HookResult = hookToEvents(input, Date.now(), fallback)
   if (!result.events.length) {
     logLine(`${name ?? fallback ?? "?"} ignored (no session id or unknown event; fields: ${Object.keys(input).slice(0, 12).join(",")})`)

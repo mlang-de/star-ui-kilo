@@ -200,6 +200,8 @@ export interface ConnectionInfo {
   canPrompt: boolean
   lastEventAt?: number
   demo: boolean
+  /** The coding agent the office follows (setting starUiKilo.agent). */
+  host?: AgentHost
   /** Star UI hooks are installed in the Copilot hooks folder. */
   copilotConnected?: boolean
   /** The GitHub Copilot Chat extension is installed in this VS Code. */
@@ -253,6 +255,7 @@ export type WebviewCommand =
   | "connectCopilot"
   | "disconnectCopilot"
   | "openCopilot"
+  | "switchAgent"
 
 export type FromWebview =
   | { type: "ready" }

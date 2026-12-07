@@ -508,7 +508,7 @@
     const teamView = chars.map((c) => [c.name, c.state, c.waiting, c.busy, c.activeSessions, c.detail, c.description, c.color, c.mode, c.teammate, c === snapshot.main])
     const c = snapshot.connection
     const anyBusy = chars.some((ch) => ch.busy)
-    const linkView = [c.demo, c.live, c.pluginInstalled, c.kiloDetected, c.kiloLegacyVersion, c.copilotConnected, c.copilotDetected, c.copilotLive, c.lastEventAt && timeOf(c.lastEventAt), anyBusy]
+    const linkView = [c.demo, c.live, c.pluginInstalled, c.kiloDetected, c.kiloLegacyVersion, c.host, c.copilotConnected, c.copilotDetected, c.copilotLive, c.lastEventAt && timeOf(c.lastEventAt), anyBusy]
     const meetings = snapshot.meetings || []
     const past = snapshot.pastMeetings || []
     if (changed("log", entries)) renderLog(entries)
@@ -613,27 +613,26 @@
   function renderLink(c) {
     const dot = document.getElementById("link-dot")
     const text = document.getElementById("link-text")
-    const kiloLive = c.live && !(c.copilotLive && !c.pluginInstalled)
-    dot.className = c.demo ? "demo" : c.live ? "live" : c.pluginInstalled || c.copilotConnected ? "waiting" : ""
-    const kiloText = c.kiloLegacyVersion
-      ? t("linkLegacy", { version: c.kiloLegacyVersion })
-      : kiloLive
-        ? t("linkLive")
-        : c.pluginInstalled
-          ? t("linkWaiting")
-          : c.kiloDetected
-            ? t("linkMissing")
-            : c.copilotConnected || c.copilotDetected
-              ? ""
-              : t("linkNoKilo")
-    const copilotText = c.copilotLive
-      ? t("linkCopilotLive")
-      : c.copilotConnected
-        ? t("linkCopilotWaiting")
-        : c.copilotDetected
-          ? t("linkCopilotMissing")
-          : ""
-    text.textContent = c.demo ? t("linkDemo") : [kiloText, copilotText].filter(Boolean).join(" · ")
+    // The office follows one coding agent at a time: GitHub Copilot or Kilo Code.
+    const copilot = c.host === "copilot"
+    dot.className = c.demo ? "demo" : c.live ? "live" : (copilot ? c.copilotConnected : c.pluginInstalled) ? "waiting" : ""
+    text.textContent = c.demo
+      ? t("linkDemo")
+      : copilot
+        ? c.copilotLive
+          ? t("linkCopilotLive")
+          : c.copilotConnected
+            ? t("linkCopilotWaiting")
+            : t("linkCopilotMissing")
+        : c.kiloLegacyVersion
+          ? t("linkLegacy", { version: c.kiloLegacyVersion })
+          : c.live
+            ? t("linkLive")
+            : c.pluginInstalled
+              ? t("linkWaiting")
+              : c.kiloDetected
+                ? t("linkMissing")
+                : t("linkNoKilo")
     document.getElementById("link-meta").textContent = c.lastEventAt ? `${t("lastEvent")}: ${timeOf(c.lastEventAt)}` : ""
 
     const buttons = document.getElementById("control-buttons")
@@ -644,10 +643,11 @@
       b.addEventListener("click", () => vscode.postMessage({ type: "command", command }))
       buttons.append(b)
     }
-    if (c.copilotConnected) add("btnDisconnectCopilot", "disconnectCopilot", "danger")
-    else if (c.copilotDetected) add("btnConnectCopilot", "connectCopilot", "primary")
-    if (c.pluginInstalled) add("btnDisconnect", "disconnect", "danger")
-    else if (c.kiloDetected || !c.copilotDetected) add("btnConnect", "connect", "primary")
+    if (copilot) {
+      if (c.copilotConnected) add("btnDisconnectCopilot", "disconnectCopilot", "danger")
+      else add("btnConnectCopilot", "connectCopilot", "primary")
+    } else if (c.pluginInstalled) add("btnDisconnect", "disconnect", "danger")
+    else add("btnConnect", "connect", "primary")
     // The demo is only offered while Kilo Code is not connected (and stays stoppable while it runs).
     if (c.demo || !c.live) add(c.demo ? "btnDemoOff" : "btnDemoOn", "toggleDemo")
     if (snapshot && [snapshot.main, ...snapshot.guests].some((ch) => ch && ch.busy)) {
@@ -657,16 +657,14 @@
       buttons.prepend(stop)
     }
     add("btnTeam", "createTeam", "primary")
-    if (c.copilotDetected || c.copilotConnected) add("btnOpenCopilot", "openCopilot")
-    if (c.kiloDetected || c.pluginInstalled || !c.copilotDetected) add("btnOpenKilo", "openKilo")
+    add(copilot ? "btnOpenCopilot" : "btnOpenKilo", copilot ? "openCopilot" : "openKilo")
+    add(copilot ? "btnUseKilo" : "btnUseCopilot", "switchAgent")
 
-    // The banner offers Copilot when Copilot is there and Kilo is not.
-    const preferCopilot = c.copilotDetected && !c.kiloDetected
     const banner = document.getElementById("connect-banner")
-    banner.classList.toggle("show", !c.pluginInstalled && !c.copilotConnected && !c.demo)
-    banner.dataset.command = preferCopilot ? "connectCopilot" : "connect"
-    document.getElementById("connect-banner-text").textContent = t(preferCopilot ? "connectBannerCopilot" : "connectBanner")
-    document.getElementById("connect-banner-btn").textContent = t(preferCopilot ? "btnConnectCopilot" : "btnConnect")
+    banner.classList.toggle("show", !(copilot ? c.copilotConnected : c.pluginInstalled) && !c.demo)
+    banner.dataset.command = copilot ? "connectCopilot" : "connect"
+    document.getElementById("connect-banner-text").textContent = t(copilot ? "connectBannerCopilot" : "connectBanner")
+    document.getElementById("connect-banner-btn").textContent = t(copilot ? "btnConnectCopilot" : "btnConnect")
   }
 
   // ---------- chat panel: one agent's conversation, or a whole meeting ----------

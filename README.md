@@ -112,6 +112,8 @@ The same one Kilo Code would use: the model picked for that agent in Kilo Code, 
 
 Copilot does not expose its chat sessions to other extensions, but its agents run **hooks**: commands started at fixed points of a session, with the event as JSON on stdin. The same hook files are read by Copilot in VS Code, the GitHub Copilot app and the Copilot CLI. Star UI uses them as its event source.
 
+The office follows **one coding agent at a time**: Copilot or Kilo Code. `starUiKilo.agent` decides (`auto` = Copilot once it is connected, else Kilo). Switch with the *Use Kilo instead* / *Use Copilot instead* button or *Star UI: Switch between Kilo Code and GitHub Copilot*.
+
 ### Getting started with Copilot
 
 1. Install **GitHub Copilot Chat** and use agent mode as usual.
@@ -254,6 +256,7 @@ The **★ Star Office** view in the activity bar opens the office when you click
 
 | Setting | Default | Description |
 |---|---|---|
+| `starUiKilo.agent` | `auto` | Which coding agent the office follows: `copilot`, `kilo`, or `auto` (Copilot once connected, else Kilo). Never both |
 | `starUiKilo.language` | `en` | `en`, `fr`, or `auto` (follows VS Code) |
 | `starUiKilo.officeName` | `""` | Text on the plaque (default "Kilo Office") |
 | `starUiKilo.room` | `office` | `office` or `lodge` (snowy mountain lodge) |

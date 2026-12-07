@@ -24,6 +24,7 @@ import type {
   BridgeSource,
   ConnectionInfo,
   RosterAgent,
+  AgentHost,
   FromWebview,
   OfficeSnapshot,
   PluginResult,
@@ -110,6 +111,7 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     reg("starUiKilo.disconnectCopilot", () => this.disconnectCopilot())
     reg("starUiKilo.openCopilot", () => this.openCopilotChat())
     reg("starUiKilo.checkCopilot", () => this.checkCopilot())
+    reg("starUiKilo.switchAgent", () => this.switchHost())
     reg("starUiKilo.showLog", () => this.output.show())
     // Not contributed to the palette: used by the integration tests and for bug reports.
     reg("starUiKilo.diagnostics", () => ({ ...this.diagnostics, bridgePort: this.bridge.port, snapshot: this.snapshot() }))
@@ -125,6 +127,7 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
       vscode.window.registerWebviewViewProvider(VIEW_ID, this, { webviewOptions: { retainContextWhenHidden: true } }),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (!e.affectsConfiguration(CONFIG)) return
+        if (e.affectsConfiguration(`${CONFIG}.agent`)) this.onHostChanged()
         this.applyModelOptions()
         this.post({ type: "settings", settings: this.settings() })
         this.scheduleBroadcast()
@@ -132,7 +135,7 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     )
 
     this.registerCopilotTools()
-    this.refreshCopilotRoster()
+    this.onHostChanged()
     const agentWatcher = vscode.workspace.createFileSystemWatcher("**/.github/{agents,chatmodes}/*.md")
     for (const ev of [agentWatcher.onDidCreate, agentWatcher.onDidChange, agentWatcher.onDidDelete]) {
       this.disposables.push(ev(() => this.refreshCopilotRoster()))
@@ -336,6 +339,8 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
         return this.disconnectCopilot()
       case "openCopilot":
         return this.openCopilotChat()
+      case "switchAgent":
+        return this.switchHost()
       case "openSettings":
         return vscode.commands.executeCommand("workbench.action.openSettings", CONFIG)
     }
@@ -359,10 +364,47 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     }, 120)
   }
 
+  // ---------- which coding agent: Kilo Code or GitHub Copilot, never both ----------
+  /** The coding agent the office follows: the `starUiKilo.agent` setting, or Copilot once it is connected. */
+  private activeHost(): AgentHost {
+    const pref = this.cfg().get<string>("agent", "auto")
+    if (pref === "copilot" || pref === "kilo") return pref
+    return this.copilotHooks.isInstalled() ? "copilot" : "kilo"
+  }
+
+  private lastHost?: AgentHost
+
+  /** Starts over with an empty office when the followed agent changes. */
+  private onHostChanged(): void {
+    const host = this.activeHost()
+    if (host === this.lastHost) return
+    this.lastHost = host
+    this.log(`The office follows ${host === "copilot" ? "GitHub Copilot" : "Kilo Code"}`)
+    if (!this.demo.active) this.model.clear()
+    this.refreshCopilotRoster()
+    void vscode.commands.executeCommand("setContext", "starUiKilo.host", host)
+    this.scheduleBroadcast()
+  }
+
+  private async switchHost(): Promise<void> {
+    const next: AgentHost = this.activeHost() === "copilot" ? "kilo" : "copilot"
+    await this.cfg().update("agent", next, vscode.ConfigurationTarget.Global)
+    this.onHostChanged()
+  }
+
+  private hostOfEvent(ev: BridgeEvent): AgentHost {
+    if (ev.host) return ev.host
+    if (ev.t === "roster" && ev.agents.length && ev.agents.every((a) => a.host === "copilot")) return "copilot"
+    return "kilo"
+  }
+
   // ---------- model ----------
   private onPayload(events: BridgeEvent[], source: BridgeSource | undefined): void {
     let changed = false
     const now = Date.now()
+    // Demo events (pid -1) always pass; otherwise only the followed agent's events reach the office.
+    const host = this.activeHost()
+    if (source?.pid !== -1) events = events.filter((ev) => this.hostOfEvent(ev) === host)
     for (const ev of events) {
       try {
         if (this.model.apply(ev, now, source)) changed = true
@@ -394,13 +436,15 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     const kiloVersion = vscode.extensions.getExtension(KILO_EXTENSION_ID)?.packageJSON?.version as string | undefined
     const copilotLive = !!this.copilotLastEventAt && Date.now() - this.copilotLastEventAt < 10 * 60_000
     const copilotConnected = this.copilotHooks.isInstalled()
+    const host = this.activeHost()
     return {
+      host,
       pluginInstalled: this.installer.isInstalled(),
       kiloDetected: !!kiloVersion || fs.existsSync(kiloConfigDir(this.cfg().get("kiloConfigDir"))),
       kiloLegacyVersion: isLegacyKilo(kiloVersion) ? kiloVersion : undefined,
-      live: (live || copilotLive) && !this.demo.active,
+      live: (host === "copilot" ? copilotLive : live) && !this.demo.active,
       // Messages to Copilot agents go through Copilot Chat, which is always there when Copilot is.
-      canPrompt: this.demo.active || (copilotConnected && this.copilotDetected()),
+      canPrompt: this.demo.active || (host === "copilot" && copilotConnected && this.copilotDetected()),
       demo: this.demo.active,
       copilotConnected,
       copilotDetected: this.copilotDetected(),
@@ -684,6 +728,8 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     try {
       const file = this.installer.install()
       this.prepareOffline()
+      if (this.activeHost() !== "kilo") await this.cfg().update("agent", "kilo", vscode.ConfigurationTarget.Global)
+      this.onHostChanged()
       this.log(`Installed Kilo plugin at ${file}`)
       await this.context.globalState.update("pluginVersion", this.context.extension.packageJSON.version)
       this.scheduleBroadcast()
@@ -726,7 +772,7 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
   }
 
   private async maybeOfferConnect(): Promise<void> {
-    if (this.installer.isInstalled() || this.context.globalState.get("connectOffered")) return
+    if (this.installer.isInstalled() || this.context.globalState.get("connectOffered") || this.activeHost() !== "kilo") return
     if (!this.connection().kiloDetected) return
     await this.context.globalState.update("connectOffered", true)
     const pick = await vscode.window.showInformationMessage(
@@ -900,7 +946,7 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
 
   /** Copilot custom agents of the workspace and of the user, plus Copilot itself. */
   private refreshCopilotRoster(): void {
-    if (!this.copilotHooks.isInstalled()) {
+    if (!this.copilotHooks.isInstalled() || this.activeHost() !== "copilot") {
       this.copilotRoster = []
       return
     }
@@ -921,6 +967,8 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
       this.selfTestReceived = true
       return undefined
     }
+    // The office follows Kilo Code: Copilot sessions are ignored, and get no briefing from Star UI.
+    if (this.activeHost() !== "copilot") return undefined
     const dir = payload.events.find((e) => e.dir)?.dir
     if (!this.accept(payload.source, dir)) return undefined
     this.copilotLastEventAt = Date.now()
@@ -1070,6 +1118,8 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
       await this.registerHookFolder(true)
       const file = this.copilotHooks.install()
       this.log(`Installed the Copilot hooks at ${file}`)
+      if (this.cfg().get<string>("agent", "auto") === "kilo") await this.cfg().update("agent", "copilot", vscode.ConfigurationTarget.Global)
+      this.onHostChanged()
       this.refreshCopilotRoster()
       this.scheduleBroadcast()
       void vscode.window.showInformationMessage(
@@ -1083,6 +1133,7 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
   private async disconnectCopilot(): Promise<void> {
     const removed = this.copilotHooks.uninstall()
     await this.registerHookFolder(false)
+    this.onHostChanged()
     this.log(removed ? `Removed ${this.copilotHooks.target}` : "Copilot hooks were not installed")
     this.refreshCopilotRoster()
     this.scheduleBroadcast()
@@ -1114,17 +1165,7 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
   }
 
   private async pickAgentFormat(): Promise<AgentFormat | undefined> {
-    const kilo = !!vscode.extensions.getExtension(KILO_EXTENSION_ID) || this.installer.isInstalled()
-    const copilot = this.copilotDetected() || this.copilotHooks.isInstalled()
-    if (kilo !== copilot) return copilot ? "copilot" : "kilo"
-    const pick = await vscode.window.showQuickPick(
-      [
-        { label: "GitHub Copilot", description: ".github/agents/*.agent.md", format: "copilot" as const },
-        { label: "Kilo Code", description: ".kilo/agent/*.md", format: "kilo" as const },
-      ],
-      { title: "Which coding agent should run the team?" },
-    )
-    return pick?.format
+    return this.activeHost()
   }
 
   /** The `remember` tool for Copilot agents: notes land in the same profiles as Kilo's. */

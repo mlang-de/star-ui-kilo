@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5-star.3 (fork mlang-de/star-ui-kilo)
+
+- The office follows one coding agent at a time: GitHub Copilot or Kilo Code, never both. New setting `starUiKilo.agent` (`auto`: Copilot once it is connected, else Kilo; `copilot`; `kilo`), a *Use Kilo instead* / *Use Copilot instead* button in the office and the command *Star UI: Switch between Kilo Code and GitHub Copilot*. Events, agents and buttons of the other one are left out; switching starts over with an empty office. Connecting one of them switches to it.
+- The link panel is now called *Agent link* and only shows the followed agent's status.
+
 ## 0.1.5-star.2 (fork mlang-de/star-ui-kilo)
 
 - Fix: Copilot activity never reached the office. Copilot's hook payloads do not name their event, so the hook now gets the event name as an argument. The hook file is rewritten automatically when the extension starts.

@@ -130,7 +130,7 @@ describe("Copilot hook file", () => {
     assert.equal(config.version, 1)
     assert.deepEqual(Object.keys(config.hooks), [...HOOK_EVENTS])
     const entry = config.hooks.preToolUse[0]
-    assert.equal(entry.bash, 'sh "/home/me/.star-ui-kilo/bin/copilot-hook.sh" preToolUse')
+    assert.equal(entry.bash, `sh "${path.join("/home/me/.star-ui-kilo/bin", "copilot-hook.sh")}" preToolUse`)
     assert.equal(entry.command, entry.bash)
     assert.equal(entry.linux, entry.bash)
     assert.match(entry.powershell, /^& ".+copilot-hook\.cmd" preToolUse$/)

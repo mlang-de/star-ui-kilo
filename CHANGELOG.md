@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.5-star.2 (fork mlang-de/star-ui-kilo)
+
+- Fix: Copilot activity never reached the office. Copilot's hook payloads do not name their event, so the hook now gets the event name as an argument. The hook file is rewritten automatically when the extension starts.
+- The hook runs through small launchers in `~/.star-ui-kilo/bin/` (`copilot-hook.cmd` on Windows, like VS Code's own `code.cmd`, and `copilot-hook.sh`), which keep stdin and stdout connected to Copilot.
+- New command *Star UI: Check the GitHub Copilot Connection*: runs the hook like Copilot does, checks that the window receives it, and tells whether Copilot has called the hook. Each hook call adds one line (event, session id prefix, counts) to `~/.star-ui-kilo/copilot-hook.log`.
+- Reading the agent files no longer counts as activity, so the link no longer says "Connected to Kilo Code" when only agent files changed.
+
 ## 0.1.5-star.1 (fork mlang-de/star-ui-kilo)
 
 - **GitHub Copilot support**, next to Kilo Code. *Star UI: Connect to GitHub Copilot* installs a user-level hook file (`~/.copilot/hooks/star-ui.json`). Copilot agent sessions in VS Code (and in the Copilot CLI) then show up in the office: tool calls, sub-agents as teammates joining a meeting, permission requests, compaction, errors.

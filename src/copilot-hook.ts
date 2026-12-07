@@ -11,6 +11,22 @@ import { type HookResult, eventName, hookToEvents } from "./copilot"
 import { starHome } from "./kilo"
 
 const DEADLINE_MS = 2500
+const MAX_LOG_BYTES = 64 * 1024
+
+/** One line per call in ~/.star-ui-kilo/copilot-hook.log (event name and counts only), for diagnostics. */
+function logLine(line: string): void {
+  try {
+    const file = path.join(starHome(), "copilot-hook.log")
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    try {
+      if (fs.statSync(file).size > MAX_LOG_BYTES) {
+        const text = fs.readFileSync(file, "utf8")
+        fs.writeFileSync(file, text.slice(text.length / 2).replace(/^[^\n]*\n/, ""))
+      }
+    } catch {}
+    fs.appendFileSync(file, `${new Date().toISOString()} ${line}\n`)
+  } catch {}
+}
 const REQUEST_MS = 1500
 
 interface BridgeInfo {
@@ -103,11 +119,16 @@ async function main(): Promise<void> {
   const fallback = process.argv[2]
   const name = eventName(input, fallback)
   const result: HookResult = hookToEvents(input, Date.now(), fallback)
-  if (!result.events.length) finish({})
+  if (!result.events.length) {
+    logLine(`${name ?? fallback ?? "?"} ignored (no session id or unknown event; fields: ${Object.keys(input).slice(0, 12).join(",")})`)
+    finish({})
+  }
   const targets = bridges()
   const replies = await Promise.all(
     targets.map((b) => post(b, { source: { plugin: "copilot-hook", pid: process.ppid }, events: result.events, briefingFor: result.briefingFor })),
   )
+  const sid = String(input.sessionId ?? input.session_id ?? "").slice(0, 12)
+  logLine(`${name} sid=${sid} events=${result.events.length} windows=${targets.length} delivered=${replies.filter((r) => r).length}`)
   const context = replies.map((r) => r?.additionalContext).find((t) => typeof t === "string" && t.trim())
   // Session and sub-agent starts may add the agent's team briefing to its context.
   if (context && (name === "sessionStart" || name === "subagentStart")) {

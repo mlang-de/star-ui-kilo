@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process"
 import * as fs from "node:fs"
 import * as path from "node:path"
 import * as vscode from "vscode"
@@ -10,6 +11,7 @@ import {
   CopilotHookInstaller,
   agentDirs,
   copilotHome,
+  launcherDir,
   readCopilotAgents,
 } from "./copilot"
 import { DemoDriver } from "./demo"
@@ -34,6 +36,8 @@ import { type AgentFormat, ROLE_TEMPLATES, TEAMMATE_NAME, TEAM_PRESETS, upsertTe
 import { renderOfficeHtml } from "./webview"
 
 const VIEW_ID = "starUiKilo.office"
+/** Session id of the event sent by "Check the GitHub Copilot Connection". */
+const SELF_TEST_SESSION = "star-ui-self-test"
 const CONFIG = "starUiKilo"
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -60,6 +64,7 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
   private readonly copilotActivity = new CopilotActivity()
   private copilotRoster: RosterAgent[] = []
   private copilotLastEventAt?: number
+  private selfTestReceived = false
   private readonly demo: DemoDriver
   private readonly webviews = new Set<vscode.Webview>()
   private readonly statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90)
@@ -81,7 +86,7 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
       (payload) => this.onCopilotHook(payload),
     )
     // The hook runs with this extension host's runtime: VS Code's Electron in node mode, or node remotely.
-    this.copilotHooks = new CopilotHookInstaller(process.execPath, path.join(context.extensionPath, "dist", "copilot-hook.js"))
+    this.copilotHooks = new CopilotHookInstaller(process.execPath, path.join(context.extensionPath, "dist", "copilot-hook.js"), starHome())
     this.installer = new PluginInstaller(
       path.join(context.extensionPath, "plugin", "star-ui-kilo.js"),
       () => kiloConfigDir(this.cfg().get<string>("kiloConfigDir")),
@@ -103,6 +108,7 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     reg("starUiKilo.connectCopilot", () => this.connectCopilot())
     reg("starUiKilo.disconnectCopilot", () => this.disconnectCopilot())
     reg("starUiKilo.openCopilot", () => this.openCopilotChat())
+    reg("starUiKilo.checkCopilot", () => this.checkCopilot())
     reg("starUiKilo.showLog", () => this.output.show())
     // Not contributed to the palette: used by the integration tests and for bug reports.
     reg("starUiKilo.diagnostics", () => ({ ...this.diagnostics, bridgePort: this.bridge.port, snapshot: this.snapshot() }))
@@ -899,7 +905,10 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     }
     const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath)
     this.copilotRoster = readCopilotAgents(agentDirs(folders))
+    // Reading agent files is not activity: keep "Last activity" and the link status as they were.
+    const lastEventAt = this.model.lastEventAt
     this.onPayload([{ t: "roster", agents: this.copilotRoster }], undefined)
+    this.model.lastEventAt = lastEventAt
   }
 
   private copilotBriefingFor(agent: string): string {
@@ -907,6 +916,10 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
   }
 
   private onCopilotHook(payload: HookPayload): { additionalContext?: string } | undefined {
+    if (payload.events.some((e) => "sid" in e && e.sid === SELF_TEST_SESSION)) {
+      this.selfTestReceived = true
+      return undefined
+    }
     const dir = payload.events.find((e) => e.dir)?.dir
     if (!this.accept(payload.source, dir)) return undefined
     this.copilotLastEventAt = Date.now()
@@ -953,6 +966,70 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     } catch (err) {
       this.log(`Could not open Copilot Chat: ${String(err)}`)
     }
+  }
+
+  /**
+   * Star UI: Check the GitHub Copilot Connection. Runs the hook launcher like Copilot does, checks that
+   * this window receives the event, and reads the hook log to tell whether Copilot calls the hook at all.
+   */
+  private async checkCopilot(): Promise<void> {
+    this.output.show(true)
+    this.log("--- Copilot connection check ---")
+    if (!this.copilotHooks.isInstalled()) {
+      const pick = await vscode.window.showWarningMessage("Star UI is not connected to GitHub Copilot.", "Connect Copilot")
+      if (pick) await this.connectCopilot()
+      return
+    }
+    this.maybeUpdateCopilotHooks()
+    this.log(`Hook file: ${this.copilotHooks.target}`)
+    this.selfTestReceived = false
+    const launcher = path.join(launcherDir(starHome()), process.platform === "win32" ? "copilot-hook.cmd" : "copilot-hook.sh")
+    const run = await new Promise<{ code: number | null; stdout: string; error?: string }>((resolve) => {
+      const child =
+        process.platform === "win32"
+          ? spawn(`"${launcher}" agentStop`, { shell: true, windowsHide: true })
+          : spawn("sh", [launcher, "agentStop"])
+      let stdout = ""
+      const timer = setTimeout(() => child.kill(), 10_000)
+      child.stdout?.on("data", (c: Buffer) => (stdout += c.toString()))
+      child.on("error", (err) => {
+        clearTimeout(timer)
+        resolve({ code: null, stdout, error: String(err) })
+      })
+      child.on("close", (code) => {
+        clearTimeout(timer)
+        resolve({ code, stdout })
+      })
+      child.stdin?.end(JSON.stringify({ sessionId: SELF_TEST_SESSION, cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath }))
+    })
+    const launcherOk = run.code === 0 && this.selfTestReceived
+    this.log(`Launcher ${launcher}: exit ${run.code ?? "none"}${run.error ? ` (${run.error})` : ""}, output ${JSON.stringify(run.stdout.slice(0, 200))}, reached this window: ${this.selfTestReceived}`)
+
+    let calls: string[] = []
+    try {
+      calls = fs
+        .readFileSync(path.join(starHome(), "copilot-hook.log"), "utf8")
+        .split(/\r?\n/)
+        .filter((l) => !!l)
+    } catch {}
+    const real = calls.filter((l) => !this.selfTestLine(l))
+    for (const line of real.slice(-15)) this.log(`hook log: ${line}`)
+
+    if (!launcherOk) {
+      void vscode.window.showErrorMessage(
+        "Star UI: the Copilot hook does not reach this window. See Star UI: Show Log for details, and please report it.",
+      )
+    } else if (!real.length) {
+      void vscode.window.showWarningMessage(
+        "Star UI works, but GitHub Copilot has not called its hook yet. Start a new agent session in Copilot Chat. If it stays silent, check that hooks are allowed (setting chat.useHooks, or your organization's Copilot policy).",
+      )
+    } else {
+      void vscode.window.showInformationMessage(`Star UI: the Copilot connection works. Last hook call: ${real[real.length - 1].slice(0, 19).replace("T", " ")} (UTC).`)
+    }
+  }
+
+  private selfTestLine(line: string): boolean {
+    return line.includes(`sid=${SELF_TEST_SESSION.slice(0, 12)}`)
   }
 
   private async connectCopilot(): Promise<void> {

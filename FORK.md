@@ -27,14 +27,15 @@ Merging (not rebasing) keeps the history of both projects, so the next update on
 
 Fork releases use the upstream version they are based on, plus a suffix: `0.1.5-star.1`, `0.1.5-star.2`… After merging upstream `0.1.6`, the next fork release is `0.1.6-star.1`.
 
-```bash
-npm version 0.1.5-star.2 --no-git-tag-version
-# add the entry to CHANGELOG.md
-git commit -am "Release v0.1.5-star.2"
-git push origin main
-git tag v0.1.5-star.2 && git push origin v0.1.5-star.2
-```
+Releases are automated by [`.github/workflows/fork-release.yml`](.github/workflows/fork-release.yml): it runs the tests, builds the `.vsix` and creates the GitHub release with the `.vsix` attached and generated notes. Nothing is published to a store. To release:
 
-If GitHub Actions are enabled in the fork, the tag runs the release workflow: tests, `.vsix`, and a GitHub release. The fork has no Marketplace or Open VSX credentials, so nothing is published to a store. Without Actions, build with `npm ci && npm run package` and attach the `.vsix` to a GitHub release by hand.
+1. Set the new version in `package.json` (`npm version 0.1.5-star.2 --no-git-tag-version`) and add its `CHANGELOG.md` entry, on `main`.
+2. Start the release, either way:
+   - **GitHub only:** *Actions › Fork release › Run workflow* on `main`. It creates the tag `v<version>` itself.
+   - **Command line:** `git tag v0.1.5-star.2 && git push origin v0.1.5-star.2`. The tag must match `package.json`.
+
+If the release already exists (made by hand, or a re-run), the workflow only attaches or replaces the `.vsix`. GitHub Actions must be enabled for the fork (*Actions* tab › *I understand my workflows, go ahead and enable them*).
+
+The original project's `release.yml` ignores `v*-star.*` tags, so it never tries to publish fork releases to the Marketplace or Open VSX. When syncing, keep that `"!v*-star.*"` line if `release.yml` conflicts.
 
 Install a release with **Extensions › ⋯ › Install from VSIX…**. The extension keeps the original ID (`desanterre.star-ui-kilo`), so it replaces the original extension if that one is installed.

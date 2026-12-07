@@ -1,0 +1,65 @@
+name: Fork release
+
+# Releases of the fork mlang-de/star-ui-kilo (see FORK.md). Kept in its own file so that syncing with
+# the original project never touches it. Two ways to start it:
+# - push a tag like v0.1.5-star.2 (must match the version in package.json);
+# - Actions › Fork release › Run workflow: releases the version in package.json of the chosen branch.
+# It only creates a GitHub release with the .vsix: nothing is published to a store.
+on:
+  push:
+    tags: ["v*-star.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'mlang-de/star-ui-kilo'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag and the GitHub release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Version and tag
+        id: version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          tag="v$version"
+          case "$version" in
+            *-star.*) ;;
+            *) echo "::error::package.json version $version has no -star.N suffix (see FORK.md)"; exit 1 ;;
+          esac
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "vsix=star-ui-kilo-$version.vsix" >> "$GITHUB_OUTPUT"
+      - run: npm run typecheck
+      - run: npm test
+      - run: npx vsce package --no-dependencies --out "${{ steps.version.outputs.vsix }}"
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VSIX: ${{ steps.version.outputs.vsix }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # The release exists (made by hand, or a re-run): attach or replace the .vsix.
+            gh release upload "$TAG" "$VSIX" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "$VSIX" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "$TAG" --generate-notes
+          fi

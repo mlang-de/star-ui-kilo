@@ -46,22 +46,49 @@ export function copilotHooksFile(home = copilotHome()): string {
 
 const quote = (p: string) => `"${p.replace(/"/g, '\\"')}"`
 
+/** Folder of the small launchers the hook file points to (they hold VS Code's and the script's paths). */
+export function launcherDir(home: string): string {
+  return path.join(home, "bin")
+}
+
 /**
- * The hook file. The command runs our script with the runtime of the extension host (VS Code's Electron
- * in node mode, or node on a remote host), so users need no Node.js of their own.
+ * Launchers that run our script with the runtime of the extension host (VS Code's Electron in node mode,
+ * or node on a remote host), so users need no Node.js of their own. On Windows a .cmd file, like VS Code's
+ * own `code.cmd`: it keeps stdin and stdout connected to Copilot, which a direct call to Code.exe from
+ * PowerShell does not guarantee.
  */
-export function hookConfig(runtime: string, script: string): Record<string, unknown> {
-  const posix = `${quote(runtime)} ${quote(script)}`
-  const entry = {
-    type: "command",
-    bash: posix,
-    powershell: `& ${quote(runtime)} ${quote(script)}`,
-    command: posix,
-    env: { ELECTRON_RUN_AS_NODE: "1" },
-    timeoutSec: 5,
+export function launchers(runtime: string, script: string): { sh: string; cmd: string } {
+  return {
+    sh: `#!/bin/sh\n# Star UI: GitHub Copilot hook launcher (generated, rewritten when VS Code or Star UI updates)\nELECTRON_RUN_AS_NODE=1 exec ${quote(runtime)} ${quote(script)} "$@"\n`,
+    cmd: `@echo off\r\nrem Star UI: GitHub Copilot hook launcher (generated, rewritten when VS Code or Star UI updates)\r\nset ELECTRON_RUN_AS_NODE=1\r\n${quote(runtime)} ${quote(script)} %*\r\n`,
   }
+}
+
+/**
+ * The hook file. Each entry passes the event name as an argument: Copilot's camelCase payloads do not
+ * say which event they are. Keys for both hook harnesses: Copilot (bash / powershell) and VS Code's
+ * local one (command / windows / linux / osx).
+ */
+export function hookConfig(dir: string, platform: NodeJS.Platform = process.platform): Record<string, unknown> {
+  const sh = path.join(dir, "copilot-hook.sh")
+  const cmd = path.join(dir, "copilot-hook.cmd")
   const hooks: Record<string, unknown[]> = {}
-  for (const name of HOOK_EVENTS) hooks[name] = [entry]
+  for (const name of HOOK_EVENTS) {
+    const posix = `sh ${quote(sh)} ${name}`
+    const win = `${quote(cmd)} ${name}`
+    hooks[name] = [
+      {
+        type: "command",
+        bash: posix,
+        powershell: `& ${quote(cmd)} ${name}`,
+        command: platform === "win32" ? win : posix,
+        windows: win,
+        linux: posix,
+        osx: posix,
+        timeoutSec: 5,
+      },
+    ]
+  }
   return { version: 1, hooks }
 }
 
@@ -69,6 +96,7 @@ export class CopilotHookInstaller {
   constructor(
     private readonly runtime: string,
     private readonly script: string,
+    private readonly home: string,
     private readonly file: () => string = () => copilotHooksFile(),
   ) {}
 
@@ -76,26 +104,36 @@ export class CopilotHookInstaller {
     return this.file()
   }
 
-  private wanted(): string {
-    return JSON.stringify(hookConfig(this.runtime, this.script), null, 2) + "\n"
+  private wanted(): [string, string][] {
+    const dir = launcherDir(this.home)
+    const { sh, cmd } = launchers(this.runtime, this.script)
+    return [
+      [path.join(dir, "copilot-hook.sh"), sh],
+      [path.join(dir, "copilot-hook.cmd"), cmd],
+      [this.target, JSON.stringify(hookConfig(dir), null, 2) + "\n"],
+    ]
   }
 
   isInstalled(): boolean {
     return fs.existsSync(this.target)
   }
 
-  /** The file points to another VS Code build or an older extension folder. */
+  /** The files point to another VS Code build or an older extension folder. */
   isOutdated(): boolean {
-    try {
-      return fs.readFileSync(this.target, "utf8") !== this.wanted()
-    } catch {
-      return false
-    }
+    return this.wanted().some(([file, text]) => {
+      try {
+        return fs.readFileSync(file, "utf8") !== text
+      } catch {
+        return true
+      }
+    })
   }
 
   install(): string {
-    fs.mkdirSync(path.dirname(this.target), { recursive: true })
-    fs.writeFileSync(this.target, this.wanted())
+    for (const [file, text] of this.wanted()) {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, text, { mode: file.endsWith(".sh") ? 0o755 : 0o644 })
+    }
     return this.target
   }
 

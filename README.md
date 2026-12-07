@@ -136,6 +136,8 @@ Star UI ────────────────┴─ office model ─�
 - The script reads the event, keeps only metadata (no file contents, no command arguments, no model output) and posts it to the bridge. It always exits with success and an empty answer within 2.5 seconds, so it can never block or deny a Copilot action.
 - Hooks are subscribed for: `sessionStart`, `userPromptSubmitted`, `preToolUse`, `postToolUse`, `postToolUseFailure`, `permissionRequest`, `subagentStart`, `subagentStop`, `agentStop`, `preCompact`, `errorOccurred` and `sessionEnd`.
 - Each window keeps the sessions whose working folder is inside its workspace (or all of them with `starUiKilo.scope: all`).
+- The hook file calls small launchers in `~/.star-ui-kilo/bin/` (`copilot-hook.cmd` on Windows, `copilot-hook.sh` elsewhere) with the event name as an argument. Each call adds one line to `~/.star-ui-kilo/copilot-hook.log` (event, session id prefix, counts).
+- Nothing shows up? Run **Star UI: Check the GitHub Copilot Connection**. It runs the hook like Copilot does, checks that this window receives it, and tells you whether Copilot has called the hook at all (if not, hooks may be turned off by `chat.useHooks` or an organization policy).
 
 ### What you get with Copilot
 

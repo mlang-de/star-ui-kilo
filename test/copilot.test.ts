@@ -13,6 +13,7 @@ import {
   HOOK_EVENTS,
   hookConfig,
   hookToEvents,
+  launchers,
   parseAgentFile,
   readCopilotAgents,
   toolHint,
@@ -124,23 +125,39 @@ describe("Copilot hook events", () => {
 })
 
 describe("Copilot hook file", () => {
-  it("runs the script with VS Code's runtime in node mode for every event", () => {
-    const config = hookConfig("/opt/VS Code/code", "/ext/dist/copilot-hook.js") as { version: number; hooks: Record<string, any[]> }
+  it("passes the event name to the launcher, for both hook harnesses", () => {
+    const config = hookConfig("/home/me/.star-ui-kilo/bin", "linux") as { version: number; hooks: Record<string, any[]> }
     assert.equal(config.version, 1)
     assert.deepEqual(Object.keys(config.hooks), [...HOOK_EVENTS])
     const entry = config.hooks.preToolUse[0]
-    assert.equal(entry.bash, '"/opt/VS Code/code" "/ext/dist/copilot-hook.js"')
-    assert.equal(entry.powershell, '& "/opt/VS Code/code" "/ext/dist/copilot-hook.js"')
-    assert.deepEqual(entry.env, { ELECTRON_RUN_AS_NODE: "1" })
+    assert.equal(entry.bash, `sh "${path.join("/home/me/.star-ui-kilo/bin", "copilot-hook.sh")}" preToolUse`)
+    assert.equal(entry.command, entry.bash)
+    assert.equal(entry.linux, entry.bash)
+    assert.match(entry.powershell, /^& ".+copilot-hook\.cmd" preToolUse$/)
+    assert.match(entry.windows, /^".+copilot-hook\.cmd" preToolUse$/)
+    assert.match((hookConfig("C:\\x", "win32") as any).hooks.agentStop[0].command, /copilot-hook\.cmd" agentStop$/)
+  })
+
+  it("launchers run the script with VS Code's runtime in node mode", () => {
+    const { sh, cmd } = launchers("/opt/VS Code/code", "/ext/dist/copilot-hook.js")
+    assert.match(sh, /\nELECTRON_RUN_AS_NODE=1 exec "\/opt\/VS Code\/code" "\/ext\/dist\/copilot-hook\.js" "\$@"\n$/)
+    assert.match(cmd, /\r\nset ELECTRON_RUN_AS_NODE=1\r\n"\/opt\/VS Code\/code" "\/ext\/dist\/copilot-hook\.js" %\*\r\n$/)
   })
 
   it("installs, detects outdated paths and uninstalls", () => {
-    const file = path.join(tmp("star-copilot-"), "hooks", "star-ui.json")
-    const a = new CopilotHookInstaller("/a/node", "/ext1/hook.js", () => file)
+    const root = tmp("star-copilot-")
+    const file = path.join(root, "hooks", "star-ui.json")
+    const home = path.join(root, "star")
+    const a = new CopilotHookInstaller("/a/node", "/ext1/hook.js", home, () => file)
     assert.equal(a.isInstalled(), false)
     a.install()
     assert.equal(a.isOutdated(), false)
-    assert.equal(new CopilotHookInstaller("/a/node", "/ext2/hook.js", () => file).isOutdated(), true)
+    assert.ok(fs.existsSync(path.join(home, "bin", "copilot-hook.sh")))
+    assert.ok(fs.existsSync(path.join(home, "bin", "copilot-hook.cmd")))
+    assert.equal(new CopilotHookInstaller("/a/node", "/ext2/hook.js", home, () => file).isOutdated(), true)
+    // A hook file from 0.1.5-star.1 (no launchers) counts as outdated, so it gets rewritten.
+    fs.rmSync(path.join(home, "bin"), { recursive: true })
+    assert.equal(a.isOutdated(), true)
     assert.equal(a.uninstall(), true)
     assert.equal(fs.existsSync(file), false)
   })
@@ -245,6 +262,27 @@ describe("Copilot hook script", () => {
     assert.equal(res.code, 0)
     assert.deepEqual(JSON.parse(res.stdout), {})
     assert.equal(received.at(-1)?.events.find((e) => e.t === "tool")?.t, "tool")
+  })
+
+  it("works through the launcher with Copilot payloads, which carry no event name", { skip: process.platform === "win32" }, async () => {
+    const dir = tmp("star-launcher-")
+    const installer = new CopilotHookInstaller(process.execPath, script, home, () => path.join(dir, "hooks", "star-ui.json"))
+    installer.install()
+    const before = received.length
+    // Asynchronous: the bridge answering the hook runs in this very process.
+    const res = await new Promise<{ code: number | null; stdout: string }>((resolve) => {
+      const child = spawn("sh", [path.join(home, "bin", "copilot-hook.sh"), "preToolUse"], { env: { ...process.env, STAR_UI_KILO_HOME: home } })
+      let stdout = ""
+      child.stdout.on("data", (c) => (stdout += c))
+      child.on("close", (code) => resolve({ code, stdout }))
+      child.stdin.end(JSON.stringify({ sessionId: "s10", timestamp: 1, cwd: "/repo", toolName: "view", toolArgs: { path: "/repo/a.go" } }))
+    })
+    assert.equal(res.code, 0)
+    assert.deepEqual(JSON.parse(res.stdout), {})
+    const got = received.slice(before).flatMap((p) => p.events)
+    assert.ok(got.some((e) => e.t === "tool" && e.sid === "s10" && e.tool === "view" && e.hint === "a.go"))
+    const log = fs.readFileSync(path.join(home, "copilot-hook.log"), "utf8")
+    assert.match(log, /preToolUse sid=s10 events=\d+ windows=1 delivered=1/)
   })
 
   it("never fails, even with no window listening or garbage on stdin", () => {

@@ -155,6 +155,11 @@
         "command": "starUiKilo.showLog",
         "title": "Show Log",
         "category": "Star UI"
+      },
+      {
+        "command": "starUiKilo.diagnostics.report",
+        "title": "Create a Diagnostics Report",
+        "category": "Star UI"
       }
     ],
     "menus": {

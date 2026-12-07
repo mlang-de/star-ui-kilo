@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.5-star.1 (fork mlang-de/star-ui-kilo)
 
 - **GitHub Copilot support**, next to Kilo Code. *Star UI: Connect to GitHub Copilot* installs a user-level hook file (`~/.copilot/hooks/star-ui.json`). Copilot agent sessions in VS Code (and in the Copilot CLI) then show up in the office: tool calls, sub-agents as teammates joining a meeting, permission requests, compaction, errors.
 - Copilot custom agents (`.github/agents/*.agent.md`, `~/.copilot/agents`) appear as characters. Messages written in the office open Copilot Chat with that agent; *Stop* cancels the running Copilot request.

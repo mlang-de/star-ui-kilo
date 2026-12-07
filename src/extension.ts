@@ -12,6 +12,7 @@ import {
   CopilotHookInstaller,
   agentDirs,
   copilotHome,
+  hookConfig,
   launcherDir,
   readCopilotAgents,
 } from "./copilot"
@@ -1052,10 +1053,12 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     this.selfTestReceived = false
     const launcher = path.join(launcherDir(starHome()), process.platform === "win32" ? "copilot-hook.cmd" : "copilot-hook.sh")
     const run = await new Promise<{ code: number | null; stdout: string; error?: string }>((resolve) => {
+      // The exact command line of the hook file, in the shell VS Code uses for hooks (PowerShell on Windows).
+      const entry = (hookConfig(launcherDir(starHome())) as { hooks: Record<string, { windows: string; bash: string }[]> }).hooks.Stop[0]
       const child =
         process.platform === "win32"
-          ? spawn(`"${launcher}" agentStop`, { shell: true, windowsHide: true })
-          : spawn("sh", [launcher, "agentStop"])
+          ? spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", entry.windows], { windowsHide: true })
+          : spawn("sh", ["-c", entry.bash])
       let stdout = ""
       const timer = setTimeout(() => child.kill(), 10_000)
       child.stdout?.on("data", (c: Buffer) => (stdout += c.toString()))

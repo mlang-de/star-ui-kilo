@@ -243,6 +243,7 @@ export function hookToEvents(input: Input, now = Date.now(), fallbackEvent?: str
   const agentType = str(pick(input, "agentName", "agent_name", "agentType", "agent_type"))
   const parentAgent = str(pick(input, "parentAgentId", "parent_agent_id"))
   const subSid = (id: string) => `${root}/${id}`
+  const transcript = str(pick(input, "transcript_path", "transcriptPath"))
 
   // The session this event belongs to: the root one, or the sub-agent's.
   const inSub = !!agentId && name !== "subagentStart" && name !== "subagentStop"
@@ -251,7 +252,7 @@ export function hookToEvents(input: Input, now = Date.now(), fallbackEvent?: str
   // Each hook is a separate process that knows nothing of earlier events: name the agent every time, so a
   // session that started before the office opened still gets the right character.
   if (!inSub && name !== "sessionStart" && name !== "subagentStart" && name !== "subagentStop") {
-    events.push({ ...base, t: "session", sid: root, agent: COPILOT_AGENT })
+    events.push({ ...base, t: "session", sid: root, agent: COPILOT_AGENT, ...(transcript ? { transcript } : {}) })
   }
   if (inSub) {
     events.push({
@@ -266,7 +267,7 @@ export function hookToEvents(input: Input, now = Date.now(), fallbackEvent?: str
   switch (name) {
     case "sessionStart": {
       const title = shorten(pick(input, "initialPrompt", "initial_prompt"), 60)
-      events.push({ ...base, t: "session", sid: root, agent: COPILOT_AGENT, ...(title ? { title } : {}) })
+      events.push({ ...base, t: "session", sid: root, agent: COPILOT_AGENT, ...(title ? { title } : {}), ...(transcript ? { transcript } : {}) })
       return { events, briefingFor: COPILOT_AGENT }
     }
     case "userPromptSubmitted": {
@@ -427,7 +428,21 @@ const MAX_SESSIONS = 60
  * Kept in memory only.
  */
 export class CopilotActivity {
-  private readonly sessions = new Map<string, { title?: string; at: number; parts: (TranscriptPart & { callID?: string; time: number })[] }>()
+  private readonly sessions = new Map<
+    string,
+    { title?: string; transcript?: string; at: number; parts: (TranscriptPart & { callID?: string; time: number })[] }
+  >()
+
+  private lastTranscript?: string
+
+  lastTranscriptFile(): string | undefined {
+    return this.lastTranscript
+  }
+
+  /** Copilot's own transcript file of a session, when the hooks told us where it is. */
+  transcriptFile(sessionID: string): string | undefined {
+    return this.sessions.get(sessionID)?.transcript
+  }
 
   record(ev: BridgeEvent): void {
     if (ev.host !== "copilot" || !("sid" in ev) || !ev.sid) return
@@ -439,6 +454,7 @@ export class CopilotActivity {
       if (this.sessions.size > MAX_SESSIONS) this.sessions.delete(this.sessions.keys().next().value as string)
     }
     if (ev.t === "session" && ev.title) rec.title = ev.title
+    if (ev.t === "session" && ev.transcript) rec.transcript = this.lastTranscript = ev.transcript
     if (ev.t !== "tool") return
     const existing = rec.parts.find((p) => p.callID === ev.callID && p.status === "running")
     if (existing) {

@@ -34,7 +34,16 @@ export type BridgeEvent = Base &
   (
     | { t: "hello"; version: string; project?: string; client?: string; commands?: boolean }
     | { t: "roster"; agents: RosterAgent[] }
-    | { t: "session"; sid: string; parentID?: string; title?: string; agent?: string; teammate?: string }
+    | {
+        t: "session"
+        sid: string
+        parentID?: string
+        title?: string
+        agent?: string
+        teammate?: string
+        /** Copilot: where Copilot keeps this conversation (read only while the office chat shows it). */
+        transcript?: string
+      }
     | { t: "session.deleted"; sid: string }
     | { t: "status"; sid: string; status: SessionStatus; message?: string }
     | { t: "tool"; sid: string; callID: string; tool: string; status: ToolStatus; hint?: string; error?: string }

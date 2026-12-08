@@ -22,6 +22,7 @@ import { toolState } from "../src/mapping"
 import { OfficeModel } from "../src/office"
 import { addNote, readProfile, saveProfile } from "../src/profiles"
 import { ROLE_TEMPLATES, copilotPrompt, renderCopilotAgent, writeRoles } from "../src/team"
+import { parseTranscript, transcriptShape } from "../src/transcript"
 
 const tmp = (prefix: string) => fs.mkdtempSync(path.join(os.tmpdir(), prefix))
 
@@ -308,5 +309,52 @@ describe("Copilot hook script", () => {
       assert.equal(res.status, 0)
       assert.deepEqual(JSON.parse(res.stdout.toString()), {})
     }
+  })
+})
+
+describe("Copilot transcript", () => {
+  it("reads Claude-style JSON Lines", () => {
+    const lines = [
+      { type: "user", uuid: "u1", timestamp: "2026-12-07T16:40:00Z", message: { role: "user", content: "Fix the build" } },
+      { type: "assistant", uuid: "a1", message: { role: "assistant", content: [{ type: "thinking", thinking: "Look at the errors" }, { type: "text", text: "Reading the log." }, { type: "tool_use", name: "Read", input: { file_path: "build.log" } }] } },
+      { type: "user", uuid: "u2", message: { role: "user", content: [{ type: "tool_result", content: "secret output" }] } },
+      { type: "assistant", uuid: "a2", message: { role: "assistant", content: [{ type: "text", text: "Done." }] } },
+    ]
+    const messages = parseTranscript(lines.map((l) => JSON.stringify(l)).join("\n"))
+    assert.deepEqual(messages.map((m) => m.role), ["user", "assistant"])
+    assert.equal(messages[0].parts[0].text, "Fix the build")
+    assert.deepEqual(messages[1].parts.map((p) => p.type), ["reasoning", "text", "tool", "text"])
+    assert.equal(messages[1].parts[2].title, "build.log")
+    assert.doesNotMatch(JSON.stringify(messages), /secret output/)
+  })
+
+  it("reads role/content documents and VS Code chat sessions", () => {
+    const doc = { messages: [{ role: "user", content: "Hi" }, { role: "assistant", content: [{ type: "text", text: "Hello" }] }] }
+    assert.deepEqual(parseTranscript(JSON.stringify(doc)).map((m) => m.parts[0].text), ["Hi", "Hello"])
+    const session = {
+      requests: [
+        { message: { text: "Explain main.go" }, response: [{ value: "It starts the server." }, { kind: "toolInvocationSerialized", toolId: "read_file", invocationMessage: "Read main.go" }] },
+      ],
+    }
+    const messages = parseTranscript(JSON.stringify(session))
+    assert.equal(messages[0].parts[0].text, "Explain main.go")
+    assert.equal(messages[1].parts[0].text, "It starts the server.")
+    assert.equal(messages[1].parts[1].tool, "read_file")
+  })
+
+  it("learns the transcript file from the hooks", () => {
+    const { events } = hookToEvents({ hook_event_name: "PreToolUse", session_id: "s1", transcript_path: "C:\\t\\s1.jsonl", tool_name: "Read" })
+    const activity = new CopilotActivity()
+    for (const ev of events) activity.record(ev)
+    assert.equal(activity.transcriptFile("s1"), "C:\\t\\s1.jsonl")
+    assert.equal(activity.lastTranscriptFile(), "C:\\t\\s1.jsonl")
+  })
+
+  it("describes a transcript's structure without its content", () => {
+    const file = path.join(tmp("star-transcript-"), "t.jsonl")
+    fs.writeFileSync(file, JSON.stringify({ type: "user", message: { role: "user", content: "my secret prompt" } }) + "\n")
+    const shape = transcriptShape(file)
+    assert.match(shape, /1 records, 1 messages recognized/)
+    assert.doesNotMatch(shape, /secret/)
   })
 })

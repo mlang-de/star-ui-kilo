@@ -2,7 +2,7 @@
   "name": "star-ui-kilo",
   "displayName": "Star UI for Kilo Code & GitHub Copilot",
   "description": "A pixel-art office for your Kilo Code and GitHub Copilot agents: watch your multi-agent team work, follow their meetings, and talk to any of them.",
-  "version": "0.1.5-star.4",
+  "version": "0.1.5-star.5",
   "publisher": "desanterre",
   "license": "SEE LICENSE IN LICENSE",
   "icon": "images/icon.png",

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5-star.5 (fork mlang-de/star-ui-kilo)
+
+- The office chat shows the whole Copilot conversation: your messages, Copilot's answers, its reasoning and the tools it ran. Star UI reads Copilot's own transcript file (the `transcript_path` its hooks report), only while the chat is open in the office, and keeps nothing. The reader accepts the JSON Lines and JSON formats Copilot and VS Code use; when it recognizes nothing, the chat falls back to the tools reported by the hooks.
+- The diagnostics report describes the transcript's structure (keys and types, no content), to adapt the reader if Copilot changes its format.
+
 ## 0.1.5-star.4 (fork mlang-de/star-ui-kilo)
 
 - Fix: VS Code never ran the Copilot hooks. The hook file now uses the PascalCase event names VS Code's own agent harness knows (`SessionStart`, `PreToolUse`, `Stop`…; the Copilot harness accepts them too). On Windows the command is the bare launcher path (or `& "…"` when the path has spaces), which runs in PowerShell, where VS Code runs Windows hooks: a quoted path followed by an argument is a PowerShell syntax error.

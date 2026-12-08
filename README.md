@@ -149,7 +149,7 @@ Star UI ────────────────┴─ office model ─�
 | Sub-agents joining a meeting | ✓ | ✓ (`subagentStart` / `subagentStop`) |
 | Custom agents as characters | ✓ | ✓ (`.github/agents/*.agent.md`, `~/.copilot/agents/`) |
 | Send a message from the office | in Kilo, directly | opens Copilot Chat with the message and the agent selected |
-| Office chat | full conversation | the request and the tools each agent ran (Copilot keeps the conversation itself in Copilot Chat) |
+| Office chat | full conversation | full conversation, read from Copilot's transcript file while the chat is open (falls back to the tools each agent ran) |
 | Stop | per session | cancels the running request in Copilot Chat |
 | Team briefing | every turn | at session and sub-agent start (`additionalContext`) |
 | `remember` tool | ✓ | ✓ (`#remember`, a VS Code language model tool) |

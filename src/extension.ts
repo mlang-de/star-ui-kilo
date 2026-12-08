@@ -5,6 +5,7 @@ import * as path from "node:path"
 import * as vscode from "vscode"
 import { Bridge, type HookPayload } from "./bridge"
 import { copilotBriefing } from "./briefing"
+import { readTranscript, transcriptShape } from "./transcript"
 import {
   COPILOT_AGENT,
   COPILOT_EXTENSION_ID,
@@ -69,6 +70,7 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
   private copilotLastEventAt?: number
   private selfTestReceived = false
   private readonly logLines: string[] = []
+  private transcriptCache?: { key: string; messages: TranscriptMessage[] }
   private readonly demo: DemoDriver
   private readonly webviews = new Set<vscode.Webview>()
   private readonly statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90)
@@ -588,7 +590,7 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     const char = this.model.getCharacter(agent)
     if (!char?.sessionID) return { messages: [] }
     if (this.demo.active) return { sessionID: char.sessionID, messages: this.demo.transcript(agent, char.sessionTitle) }
-    if (char.host === "copilot") return { sessionID: char.sessionID, messages: this.copilotActivity.transcript(char.sessionID, agent) }
+    if (char.host === "copilot") return { sessionID: char.sessionID, messages: this.copilotTranscript(char.sessionID, agent) }
     const target = this.model.liveInstances(char.teammate ? undefined : char.sessionDir, process.pid)[0]
     if (!target) return { sessionID: char.sessionID, error: "Kilo Code is not connected." }
     const result = await this.bridge.sendCommand(
@@ -608,6 +610,9 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     const rootSpeaker = sessions[0].sessionID === meetingID ? sessions[0].speaker : undefined
     if (this.demo.active) return { sessionID: meetingID, messages: this.demo.meetingTranscript(sessions.map((s) => s.speaker)) }
     if (this.model.hostOf(meetingID) === "copilot") {
+      // The root conversation's transcript holds the sub-agents' work too.
+      const full = this.readCopilotTranscript(meetingID, sessions[0]?.speaker)
+      if (full) return { sessionID: meetingID, messages: full }
       const merged = sessions.flatMap((s) => this.copilotActivity.transcript(s.sessionID, s.speaker).filter((m) => m.role === "assistant" || s.sessionID === meetingID))
       merged.sort((a, b) => (a.time ?? 0) - (b.time ?? 0))
       return { sessionID: meetingID, messages: merged }
@@ -937,6 +942,33 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
   }
 
   // ---------- GitHub Copilot ----------
+  /** The whole conversation from Copilot's transcript file, or what the hooks told us when it is unreadable. */
+  private copilotTranscript(sessionID: string, speaker: string): TranscriptMessage[] {
+    const root = sessionID.split("/")[0]
+    if (root === sessionID) {
+      const full = this.readCopilotTranscript(sessionID, speaker)
+      if (full) return full
+    }
+    return this.copilotActivity.transcript(sessionID, speaker)
+  }
+
+  private readCopilotTranscript(sessionID: string, speaker?: string): TranscriptMessage[] | undefined {
+    const file = this.copilotActivity.transcriptFile(sessionID)
+    if (!file) return undefined
+    try {
+      // The office chat asks again every few seconds: read the file only when it changed.
+      const stat = fs.statSync(file)
+      const key = `${file}|${stat.size}|${stat.mtimeMs}`
+      const messages = this.transcriptCache?.key === key ? this.transcriptCache.messages : readTranscript(file)
+      this.transcriptCache = { key, messages }
+      if (!messages.length) return undefined
+      return messages.map((m) => (m.role === "assistant" ? { ...m, speaker: speaker ?? COPILOT_AGENT } : m))
+    } catch (err) {
+      this.log(`Could not read the Copilot transcript ${file}: ${String(err)}`)
+      return undefined
+    }
+  }
+
   private copilotDetected(): boolean {
     return !!vscode.extensions.getExtension(COPILOT_EXTENSION_ID) || !!vscode.extensions.getExtension("GitHub.copilot")
   }
@@ -1285,6 +1317,10 @@ class StarOffice implements vscode.Disposable, vscode.WebviewViewProvider {
     for (const f of vscode.workspace.workspaceFolders ?? []) out.push(`- ${path.join(f.uri.fsPath, ".github", "hooks")}: ${list(path.join(f.uri.fsPath, ".github", "hooks"))}`)
     out.push(`- Launchers ${launcherDir(starHome())}: ${list(launcherDir(starHome()))}`)
     code(read(this.copilotHooks.target, 3000).split("\n").slice(0, 40))
+    section("Copilot transcript (structure only: keys and types, no content)")
+    const lastTranscript = this.copilotActivity.lastTranscriptFile()
+    out.push(`- File: ${lastTranscript ?? "(no hook has reported one yet)"}`)
+    if (lastTranscript) code(transcriptShape(lastTranscript).split("\n"))
     section("Self-test (runs the launcher like Copilot does)")
     if (conn.copilotConnected) {
       const { launcher, run, launcherOk } = await this.selfTest()

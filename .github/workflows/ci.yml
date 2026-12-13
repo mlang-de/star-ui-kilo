@@ -1,26 +1,77 @@
 name: CI
 
+# Draft-PR rules (see CLAUDE.md):
+# - Push to a working branch: only the "Schnellcheck" job (typecheck + unit tests in one job). It is
+#   skipped when the branch already has an open PR that is ready for review (that PR runs the gates).
+# - Draft PR: no CI. PR ready for review (and every new commit after that): all gates, including E2E.
+# - Push to main: builds as before (test matrix). Tags are handled by release.yml / fork-release.yml.
 on:
   push:
-    branches: [main]
-  # PRs: no CI while a PR is a draft. CI starts when it is marked "Ready for review"
-  # and then runs on every new commit. Drafts get no CI (see the job-level `if`).
+    branches: ["**"]
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    # Docs-only changes need no gates. paths-ignore (not paths) so every other change is checked.
+    paths-ignore:
+      - "**/*.md"
+  workflow_dispatch:
 
-# One run per PR: a new commit cancels the PR's run still in progress.
-# Pushes to main get their own group per ref and are never cancelled.
+# A new commit cancels the run still in progress for the same PR or branch. PR runs (group = PR
+# number) and push runs (group = ref) never share a group. Runs on main are never cancelled.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Read-only token; pull requests from forks never get secrets.
 permissions:
   contents: read
 
 jobs:
+  # One job on purpose: every job is billed in whole minutes.
+  quick-check:
+    name: Schnellcheck
+    if: github.event_name == 'push' && github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Skip if the branch has a PR ready for review
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+        # When in doubt (API error, unexpected answer), the check runs.
+        run: |
+          ready="$(gh api "repos/$REPO/pulls?state=open&head=${REPO%%/*}:$BRANCH" --jq '[.[] | select(.draft == false)] | length' 2>/dev/null || echo error)"
+          if [ "$ready" != "error" ] && [ "$ready" -gt 0 ] 2>/dev/null; then
+            echo "Branch has a PR ready for review: its PR run covers this commit."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.pr.outputs.skip != 'true'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: steps.pr.outputs.skip != 'true'
+        with:
+          node-version: 22
+          cache: npm
+      - if: steps.pr.outputs.skip != 'true'
+        run: npm ci
+      - if: steps.pr.outputs.skip != 'true'
+        run: npm run typecheck
+      - if: steps.pr.outputs.skip != 'true'
+        run: npm test
+
+  # Gates: PR ready for review, manual run, and (as before) pushes to main.
   test:
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
     strategy:
       fail-fast: false
       matrix:
@@ -46,3 +97,20 @@ jobs:
           name: star-ui-kilo-vsix
           path: star-ui-kilo.vsix
           retention-days: 14
+
+  # E2E gate: the extension loaded in a real VS Code (npm run test:vscode). Not on main pushes, which
+  # build exactly as before.
+  e2e:
+    name: E2E (VS Code)
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: xvfb-run -a npm run test:vscode

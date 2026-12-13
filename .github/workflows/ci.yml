@@ -3,7 +3,16 @@ name: CI
 on:
   push:
     branches: [main]
+  # PRs: no CI while a PR is a draft. CI starts when it is marked "Ready for review"
+  # and then runs on every new commit. Drafts get no CI (see the job-level `if`).
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# One run per PR: a new commit cancels the PR's run still in progress.
+# Pushes to main get their own group per ref and are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Read-only token; pull requests from forks never get secrets.
 permissions:
@@ -11,6 +20,7 @@ permissions:
 
 jobs:
   test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     strategy:
       fail-fast: false
       matrix:
